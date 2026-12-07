@@ -9,7 +9,7 @@ group: How-To's
 ekto has no query language of its own: queries are [Kysely](https://kysely.dev) query builders,
 typed with the tables your schemas describe. This guide follows Ecto's
 [Dynamic queries](https://hexdocs.pm/ecto/dynamic-queries.html) and shows how its ideas map to
-Kysely. The examples use PostgreSQL: on SQLite, `utc_datetime` columns are typed as ISO 8601
+Kysely. The examples use PostgreSQL: on SQLite, `utcDatetime` columns are typed as ISO 8601
 strings, so you compare them with strings rather than `Date`s. The examples start their queries
 with `from`, defined beside the repo:
 

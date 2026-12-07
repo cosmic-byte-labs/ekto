@@ -12,10 +12,10 @@
  * Ecto ties the sandbox's connection to the test process. ekto has two
  * modes, as Ecto does:
  *
- * - `sandbox(Repo)` shares the sandbox with all code while the test runs
+ * - `sandbox(repo)` shares the sandbox with all code while the test runs
  *   (Ecto's shared mode). Tests of one file must run one at a time, which is
  *   `node:test`'s default.
- * - `withSandbox(Repo, fn)` gives the sandbox to the async context of `fn`
+ * - `withSandbox(repo, fn)` gives the sandbox to the async context of `fn`
  *   only (Ecto's ownership), so tests can run concurrently.
  *
  * @module ekto/testing
@@ -73,9 +73,9 @@ export async function checkout<DB>(
  *
  * ```ts
  * test("inserts a user", () =>
- *   withSandbox(Repo, async () => {
- *     await createUser({ email: "ann@example.com" }); // uses Repo
- *     assert.equal((await Repo.all(User)).length, 1);
+ *   withSandbox(repo, async () => {
+ *     await createUser({ email: "ann@example.com" }); // uses repo
+ *     assert.equal((await repo.all(User)).length, 1);
  *   }));
  * ```
  */
@@ -111,11 +111,11 @@ export interface Sandbox<DB> {
  * test runner's `beforeEach` and `afterEach` (Vitest, Jest…).
  *
  * ```ts
- * sandbox(Repo);
+ * sandbox(repo);
  *
  * test("inserts a user", async () => {
- *   await createUser({ email: "ann@example.com" }); // uses Repo
- *   assert.equal((await Repo.all(User)).length, 1);
+ *   await createUser({ email: "ann@example.com" }); // uses repo
+ *   assert.equal((await repo.all(User)).length, 1);
  * });
  * ```
  */

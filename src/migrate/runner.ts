@@ -211,7 +211,7 @@ export function createMigrator(options: MigratorOptions): EktoMigrator {
       record("up", (m) =>
         m.createIfNotExists(table(source), (t) => {
           t.add("version", "bigint", { primaryKey: true });
-          t.add("inserted_at", "utc_datetime");
+          t.add("inserted_at", "utcDatetime");
         }),
       ),
     );
@@ -253,7 +253,7 @@ export function createMigrator(options: MigratorOptions): EktoMigrator {
       const body = async (q: Kysely<any>) => {
         await runCommands(q, adapter, commands);
         if (direction === "up")
-          await sql`INSERT INTO ${sql.table(source)} (version, inserted_at) VALUES (${entry.version}, ${adapter.dump("utc_datetime", new Date())})`.execute(
+          await sql`INSERT INTO ${sql.table(source)} (version, inserted_at) VALUES (${entry.version}, ${adapter.dump("utcDatetime", new Date())})`.execute(
             q,
           );
         else

@@ -36,8 +36,8 @@ const SQLITE_TYPES: Readonly<Record<string, string>> = {
   float: "NUMERIC",
   binary: "BLOB",
   date: "TEXT",
-  utc_datetime: "TEXT",
-  utc_datetime_msec: "TEXT",
+  utcDatetime: "TEXT",
+  utcDatetimeMsec: "TEXT",
   time: "TEXT",
   timestamp: "TEXT",
   map: "TEXT",
@@ -139,10 +139,7 @@ function columnChange(table: Table, change: ColumnChange): string {
       // date-times cannot have, so their null option is dropped (as
       // ecto_sqlite3 does).
       let options = change.options;
-      if (
-        change.type === "utc_datetime" ||
-        change.type === "utc_datetime_msec"
-      ) {
+      if (change.type === "utcDatetime" || change.type === "utcDatetimeMsec") {
         const { null: _, ...rest } = options;
         options = rest;
       }

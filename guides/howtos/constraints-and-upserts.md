@@ -170,7 +170,7 @@ need to handle such scenarios accordingly. Let's rewrite it taking race conditio
 ```ts
 async function getOrInsertTag(name: string) {
   const result = await repo.insert(
-    pipe(change(Tag.new(), { name }), uniqueConstraint("name")),
+    change(Tag.new(), { name }).uniqueConstraint("name"),
   );
   if (result.ok) return result.value;
   return repo.getByOrThrow(Tag, { name });
@@ -178,8 +178,8 @@ async function getOrInsertTag(name: string) {
 ```
 
 Instead of inserting the tag directly, we now build a changeset, which allows us to use the
-{@link ekto!uniqueConstraint | uniqueConstraint} annotation. Now if the `repo.insert` operation
-fails because the unique index for `name` is violated, ekto won't throw, but return
+{@link ekto!Changeset.uniqueConstraint | uniqueConstraint} annotation. Now if the `repo.insert`
+operation fails because the unique index for `name` is violated, ekto won't throw, but return
 `{ ok: false, changeset }`. Therefore, if `repo.insert` succeeds, it is because the tag was
 saved, otherwise the tag already exists, which we then fetch with `repo.getByOrThrow`.
 
@@ -197,7 +197,7 @@ async function getOrInsertTag(name: string) {
 
 async function maybeInsertTag(name: string) {
   const result = await repo.insert(
-    pipe(change(Tag.new(), { name }), uniqueConstraint("name")),
+    change(Tag.new(), { name }).uniqueConstraint("name"),
   );
   if (result.ok) return result.value;
   return repo.getByOrThrow(Tag, { name });
@@ -287,7 +287,7 @@ unless no tag is sent, in which case we return an empty list back promptly. This
 possible thanks to the `onConflict` option, which guarantees `insertAll` won't fail in case a
 unique index is violated, such as from duplicate tag names. Remember, `insertAll` won't
 autogenerate values like timestamps. That's why we set `inserted_at` and `updated_at` ourselves,
-to the current time truncated to seconds, as `t.timestamps()` are `utc_datetime` fields.
+to the current time truncated to seconds, as `t.timestamps()` are `utcDatetime` fields.
 
 Finally, keep in mind that we haven't used transactions in any of the examples so far. That
 decision was deliberate as we relied on the fact that getting or inserting tags is an idempotent

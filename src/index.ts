@@ -13,7 +13,6 @@ export type {
   MigrationLockOptions,
   MigrationLockStrategy,
   QueryEvent,
-  QueryResult,
   TableDescription,
 } from "./adapter.ts";
 export {
@@ -41,7 +40,42 @@ export {
   type Reflection,
   type RelatedSchema,
 } from "./association.ts";
-export * from "./changeset.ts";
+/**
+ * The built-in types, for schemaless changesets and custom types, with the
+ * functions a custom type is written and tried with: `ok` and `error` build
+ * the result of its `cast`, `load` and `dump`.
+ */
+export * as types from "./builtin-types.ts";
+export {
+  type Action,
+  type AnyChangeset,
+  type ApplyResult,
+  type CastOptions,
+  Changeset,
+  type ChangesetError,
+  type Constraint,
+  type ConstraintMatch,
+  type ConstraintOptions,
+  type ConstraintType,
+  cast,
+  change,
+  type ErrorMeta,
+  InvalidChangesetError,
+  interpolate,
+  isChangeset,
+  type Key,
+  type LengthOptions,
+  type MessageOptions,
+  type NumberOptions,
+  type PrepareFn,
+  type SchemalessData,
+  type StandardSchemaIssue,
+  type StandardSchemaResult,
+  type StandardSchemaV1,
+  schemaless,
+  type Validation,
+  type ValidatorError,
+} from "./changeset.ts";
 export {
   ChangeError,
   ConnectionError,
@@ -85,7 +119,6 @@ export {
   type Aggregate,
   createRepo,
   type DeleteOptions,
-  type ExecResult,
   type InsertAllEntry,
   type InsertAllOptions,
   type InsertAllResult,
@@ -93,7 +126,7 @@ export {
   type OnConflict,
   type PersistedName,
   type Query,
-  type QueryRows,
+  type QueryResult,
   type Repo,
   type RepoConfig,
   type ResolvedRepoConfig,
@@ -111,7 +144,6 @@ export {
   type ElementType,
   Field,
   type FieldBuilder,
-  type FieldConfig,
   type FieldConflicts,
   type FieldFlags,
   type FieldFlagsOf,
@@ -122,13 +154,11 @@ export {
   type Infer,
   type Inserted,
   isSchema,
-  type Loader,
-  load,
   type Meta,
-  meta,
   type New,
   putMeta,
   type RecordState,
+  type ResolvedFieldOptions,
   type Schema,
   type SchemaClass,
   type SchemaOf,
@@ -137,26 +167,19 @@ export {
   type ValueOfField,
 } from "./schema.ts";
 export {
-  isQueryable,
-  type Queryable,
+  type CompiledSql,
+  isCompiledSql,
   Sql,
   type SqlSyntax,
   sql,
 } from "./sql.ts";
-/** The built-in types, for use in custom types and schemaless changesets. */
-export * as types from "./type.ts";
 export {
+  type ArrayType,
   type BaseType,
   CastError,
   type CastErrorMeta,
   type CastResult,
-  castValue,
-  castValueOrThrow,
-  dumpValue,
-  equalValues,
-  error,
-  loadValue,
-  ok,
+  type EnumType,
   type PrimitiveType,
   type Type,
   type ValueOf,

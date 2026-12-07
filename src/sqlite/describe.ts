@@ -15,7 +15,7 @@ function columnType(declared: string): ColumnType | undefined {
   if (type === "BOOLEAN" || type === "BOOL") return "boolean";
   if (type === "DATE") return "date";
   if (type === "TIME") return "time";
-  if (/^(DATETIME|TIMESTAMP|UTC_DATETIME)/.test(type)) return "utc_datetime";
+  if (/^(DATETIME|TIMESTAMP|UTC_DATETIME)/.test(type)) return "utcDatetime";
   if (type === "UUID") return "uuid";
   if (type === "JSON" || type === "MAP") return "map";
   if (type.startsWith("DECIMAL")) return "decimal";

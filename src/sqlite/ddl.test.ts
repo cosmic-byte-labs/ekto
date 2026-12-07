@@ -31,7 +31,7 @@ describe("SQLite DDL", () => {
           t.add("is_active", "boolean", { default: true });
           t.add("tags", ["array", "string"], { default: ["a"] });
           t.add("meta", "map", { default: { a: "it's" } });
-          t.add("at", "utc_datetime", {
+          t.add("at", "utcDatetime", {
             default: fragment("CURRENT_TIMESTAMP"),
           });
           t.add(
@@ -83,7 +83,7 @@ describe("SQLite DDL", () => {
         m.alter(table("posts"), (t) => {
           t.add("title", "string", { default: "Untitled", null: false });
           t.add("author_id", references("author"));
-          t.add("published_at", "utc_datetime", { null: false });
+          t.add("published_at", "utcDatetime", { null: false });
           t.remove("summary");
           t.remove("body", "text");
         }),

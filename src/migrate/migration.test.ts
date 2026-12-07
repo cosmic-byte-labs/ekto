@@ -244,7 +244,7 @@ function suite(connect: () => Repo) {
           t.add("data", "map", { default: { a: [1] } });
           t.add("tags", ["array", "string"], { default: [] });
           // SQLite cannot add a column with a non-constant default.
-          if (pg) t.add("at", "utc_datetime", { default: fragment("now()") });
+          if (pg) t.add("at", "utcDatetime", { default: fragment("now()") });
         });
       },
     });
@@ -357,7 +357,7 @@ function suite(connect: () => Repo) {
     );
     assert.equal(cols.get("inserted_at")?.nullable, false);
     // SQLite stores datetimes as TEXT, as ecto_sqlite3.
-    assert.equal(cols.get("inserted_at")?.type, pg ? "utc_datetime" : "string");
+    assert.equal(cols.get("inserted_at")?.type, pg ? "utcDatetime" : "string");
     const insert = `INSERT INTO mi_pairs (a, b, inserted_at, updated_at) VALUES (1, 2, '2026-01-01 00:00:00', '2026-01-01 00:00:00')`;
     await run(insert);
     await assert.rejects(run(insert), VIOLATION);

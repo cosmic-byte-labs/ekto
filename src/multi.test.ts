@@ -83,4 +83,14 @@ describe("Multi", () => {
     type _count = Expect<Equal<C["posts"]["count"], number>>;
     assert.ok(multi.has("posts"));
   });
+
+  test("insertOrUpdate gives the inserted record, as insert does", () => {
+    const post = change(Post.new({ title: "a" }));
+    const multi = Multi.new().insert("a", post).insertOrUpdate("b", post);
+    type C = typeof multi extends Multi<unknown, infer C> ? C : never;
+    type _same = Expect<Equal<C["a"], C["b"]>>;
+    type _id = Expect<Equal<C["b"]["id"], number>>;
+    type _new = Expect<Equal<(typeof post)["data"]["id"], number | null>>;
+    assert.ok(multi.has("b"));
+  });
 });

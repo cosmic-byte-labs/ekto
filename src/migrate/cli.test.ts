@@ -43,7 +43,7 @@ describe("ekto gen", () => {
   test("--js writes a JavaScript migration", async () => {
     const folder = join(dir, "js");
     const lines: string[] = [];
-    const args = ["gen.migration", "add_posts", "--migrations", folder];
+    const args = ["gen.migration", "add_posts", "--migrations-folder", folder];
     assert.equal(await main([...args, "--js"], (l) => lines.push(l)), 0);
     const file = lines[0]?.replace("* creating ", "") ?? "";
     assert.match(file, /\d{14}_add_posts\.js$/);
@@ -120,7 +120,7 @@ export default migration({
     assert.match(lines.join("\n"), /up\s+\d{14}\s+create_users/);
 
     assert.equal(
-      await run("gen.schemas", "--schemas", join(dir, "schemas")),
+      await run("gen.schemas", "--schemas-folder", join(dir, "schemas")),
       0,
       "every table but schema_migrations",
     );
@@ -128,7 +128,7 @@ export default migration({
     await run(
       "gen.schemas",
       "users:Account",
-      "--schemas",
+      "--schemas-folder",
       join(dir, "schemas"),
     );
     assert.deepEqual(lines, [
@@ -173,10 +173,10 @@ export default migration({
       await run("status");
       assert.match(lines.join("\n"), /up\s+\d{14}\s+\*\* FILE NOT FOUND \*\*/);
       await assert.rejects(
-        run("migrate", "--migrations", join(dir, "nowhere")),
+        run("migrate", "--migrations-folder", join(dir, "nowhere")),
         /could not find migrations directory .*nowhere/,
       );
-      assert.equal(await run("rollback", "--migrations", moved), 0);
+      assert.equal(await run("rollback", "--migrations-folder", moved), 0);
       assert.match(lines.join("\n"), /== Rolled back/);
     } finally {
       await rm(folder, { recursive: true });

@@ -4,6 +4,7 @@
  * @module ekto/migrate
  */
 
+export type { EktoConfig } from "./cli.ts";
 export {
   type ColumnChange,
   type ColumnOptions,
@@ -36,7 +37,6 @@ export {
   type Reference,
   type ReferenceOptions,
   references,
-  reverse,
   type Table,
   type TableBuilder,
   type TableOptions,
@@ -44,6 +44,7 @@ export {
   table,
   uniqueIndex,
 } from "./dsl.ts";
+export type { Language, MigrationFormat } from "./gen.ts";
 export {
   createMigrator,
   type EktoMigrator,

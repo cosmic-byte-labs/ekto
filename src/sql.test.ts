@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { postgresSyntax } from "./postgres/index.ts";
-import { isQueryable, type Queryable, Sql, sql } from "./sql.ts";
+import { type CompiledSql, isCompiledSql, Sql, sql } from "./sql.ts";
 import { sqliteSyntax } from "./sqlite/index.ts";
 import type { Equal, Expect } from "./type-test.test-helper.ts";
 
@@ -69,17 +69,17 @@ describe("sql", () => {
     const query = sql<{ n: number }>`select count(*) as n from users`;
     type _row = Expect<Equal<typeof query, Sql<{ n: number }>>>;
     type _compiled = Expect<
-      Equal<ReturnType<typeof query.compile>, Queryable<{ n: number }>>
+      Equal<ReturnType<typeof query.compile>, CompiledSql<{ n: number }>>
     >;
     assert.ok(true);
   });
 });
 
-describe("isQueryable", () => {
+describe("isCompiledSql", () => {
   test("recognises { sql, params }", () => {
-    assert.ok(isQueryable({ sql: "select 1", params: [] }));
-    assert.ok(!isQueryable({ sql: "select 1" }));
-    assert.ok(!isQueryable(sql`select 1`));
-    assert.ok(!isQueryable(null));
+    assert.ok(isCompiledSql({ sql: "select 1", params: [] }));
+    assert.ok(!isCompiledSql({ sql: "select 1" }));
+    assert.ok(!isCompiledSql(sql`select 1`));
+    assert.ok(!isCompiledSql(null));
   });
 });

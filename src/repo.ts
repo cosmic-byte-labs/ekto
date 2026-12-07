@@ -3,10 +3,10 @@
  * `Ecto.Repo` (and `Ecto.Repo.Schema` for writes).
  *
  * ```ts
- * const Repo = createRepo({ adapter: postgres(), url: process.env.DATABASE_URL });
- * const result = await Repo.insert(changeset);
+ * const repo = createRepo({ adapter: postgres(), url: process.env.DATABASE_URL });
+ * const result = await repo.insert(changeset);
  * if (result.ok) console.log(result.value.id);
- * else console.log(traverseErrors(result.changeset));
+ * else console.log(result.changeset.traverseErrors());
  * ```
  *
  * Writes return `{ ok: true, value }` or `{ ok: false, changeset }` like
@@ -36,9 +36,9 @@ import {
   type Adapter,
   type ConnectionOptions,
   type ConstraintViolation,
+  type ExecuteResult,
   Executor,
   type QueryEvent,
-  type QueryResult,
 } from "./adapter.ts";
 import type {
   AssociationName,
@@ -49,7 +49,6 @@ import type {
 import {
   type Action,
   type AnyChangeset,
-  addError,
   Changeset,
   type ChangesetError,
   type Constraint,
@@ -103,7 +102,7 @@ import {
   type SchemaOf,
   type ValueOfField,
 } from "./schema.ts";
-import { isQueryable, type Queryable, Sql, sql } from "./sql.ts";
+import { type CompiledSql, isCompiledSql, Sql, sql } from "./sql.ts";
 import {
   CastError,
   castValue,
@@ -224,12 +223,12 @@ export interface DeleteOptions<D>
     StaleOptions<D> {}
 
 /**
- * A query the Repo runs: a `Queryable` (`{ sql, params }`), ekto's `sql`
+ * A query the Repo runs: a `CompiledSql` (`{ sql, params }`), ekto's `sql`
  * tag, or a Kysely query (a builder, its `CompiledQuery`, or Kysely's own
  * `sql` tag).
  */
 export type Query<Row = unknown> =
-  | Queryable<Row>
+  | CompiledSql<Row>
   | Sql<Row>
   | Compilable<Row>
   | CompiledQuery<Row>
@@ -259,7 +258,7 @@ type MarkedRowOf<Q> =
         ? R
         : Q extends CompiledQuery<infer R>
           ? R
-          : Q extends Queryable<infer R>
+          : Q extends CompiledSql<infer R>
             ? R
             : unknown;
 
@@ -310,19 +309,12 @@ type ExecRow<R> = [R] extends [
   ? never
   : R;
 
-/** The result of `Repo.query`. */
-export interface QueryRows<R> {
+/** The result of `Repo.query` and `Repo.exec`. */
+export interface QueryResult<R> {
+  /** The rows returned; a write returns rows only with `returning`. */
   readonly rows: R[];
-  /** The rows returned, or affected by a write. */
-  readonly rowCount: number;
-}
-
-/** The result of `Repo.exec`. */
-export interface ExecResult<R> {
-  /** The rows the write affected. */
-  readonly rowCount: number;
-  /** The rows it returned (with `returning`). */
-  readonly rows: R[];
+  /** The number of rows returned, or of rows a write affected. */
+  readonly count: number;
 }
 
 /**
@@ -421,6 +413,7 @@ export interface Repo<DB = any> {
     changeset: Changeset<D>,
     options?: UpdateOptions<D>,
   ): Promise<WriteResult<D>>;
+  /** Like `update`, but throws `InvalidChangesetError` instead of returning an error. */
   updateOrThrow<D extends object>(
     changeset: Changeset<D>,
     options?: UpdateOptions<D>,
@@ -434,6 +427,10 @@ export interface Repo<DB = any> {
     changeset: Changeset<D>,
     options?: InsertOptions<D> & UpdateOptions<D>,
   ): Promise<WriteResult<D, Inserted<D>>>;
+  /**
+   * Like `insertOrUpdate`, but throws `InvalidChangesetError` instead of
+   * returning an error.
+   */
   insertOrUpdateOrThrow<D extends object>(
     changeset: Changeset<D>,
     options?: InsertOptions<D> & UpdateOptions<D>,
@@ -444,6 +441,7 @@ export interface Repo<DB = any> {
     input: Changeset<D> | D,
     options?: DeleteOptions<D>,
   ): Promise<WriteResult<D>>;
+  /** Like `delete`, but throws `InvalidChangesetError` instead of returning an error. */
   deleteOrThrow<D extends object>(
     input: Changeset<D> | D,
     options?: DeleteOptions<D>,
@@ -462,6 +460,7 @@ export interface Repo<DB = any> {
     schema: S,
     clauses: Readonly<Partial<Infer<S>>>,
   ): Promise<Infer<S> | null>;
+  /** Like `getBy`, but throws `NoResultsError` when no record matches. */
   getByOrThrow<S extends AnySchema>(
     schema: S,
     clauses: Readonly<Partial<Infer<S>>>,
@@ -557,7 +556,7 @@ export interface Repo<DB = any> {
    * Runs a query and returns its rows as the driver gives them (Ecto's
    * `Repo.query/3`). Kysely writes are rejected; use `exec`.
    */
-  query<Q extends Query>(query: Q): Promise<QueryRows<RowOf<Q>>>;
+  query<Q extends Query>(query: Q): Promise<QueryResult<RowOf<Q>>>;
 
   /**
    * Runs a write such as a Kysely `deleteFrom` and returns the number of
@@ -565,7 +564,7 @@ export interface Repo<DB = any> {
    * validated or generated, and constraint violations are thrown as
    * `ConstraintError`.
    */
-  exec<Q extends Query>(query: Q): Promise<ExecResult<ExecRow<RowOf<Q>>>>;
+  exec<Q extends Query>(query: Q): Promise<QueryResult<ExecRow<RowOf<Q>>>>;
 
   /**
    * The SQL and parameters of a query, as this Repo would run it, with its
@@ -577,7 +576,7 @@ export interface Repo<DB = any> {
    * // { sql: 'select "posts"."id", … from "posts" where "title" = $1', params: ["Ecto"] }
    * ```
    */
-  toSql<Q extends AnySchema | Query>(query: Q & CheckSelection<Q>): Queryable;
+  toSql<Q extends AnySchema | Query>(query: Q & CheckSelection<Q>): CompiledSql;
 
   /**
    * Inserts many rows in one query (Ecto's `Repo.insert_all/3`). Values are
@@ -640,7 +639,8 @@ export interface Repo<DB = any> {
    * are kept unless `force` is set, and their nested preloads still run.
    *
    * ```ts
-   * const post = await Repo.preload(post, { author: true, comments: "author" });
+   * const post = await repo.getOrThrow(Post, id);
+   * const loaded = await repo.preload(post, { author: true, comments: "author" });
    * ```
    */
   preload<
@@ -692,7 +692,7 @@ type Values = Readonly<Record<string, unknown>>;
 type ApplyWrite = (
   changeset: AnyChangeset,
   action: Action,
-  query: Queryable,
+  query: CompiledSql,
   returning: readonly string[],
   options: StaleOptions<object> & { readonly conflictNothing?: boolean },
   source: string,
@@ -1093,12 +1093,12 @@ function bind<DB>(
   async function applyWrite(
     changeset: AnyChangeset,
     action: Action,
-    query: Queryable,
+    query: CompiledSql,
     returning: readonly string[],
     options: StaleOptions<object> & { readonly conflictNothing?: boolean },
     source: string,
   ): Promise<ApplyResult> {
-    let result: QueryResult;
+    let result: ExecuteResult;
     try {
       result = await executor.execute(query, source);
     } catch (error) {
@@ -1120,8 +1120,7 @@ function bind<DB>(
     if (options.staleErrorField !== undefined) {
       return {
         ok: false,
-        changeset: addError(
-          changeset,
+        changeset: changeset.addError(
           options.staleErrorField,
           options.staleErrorMessage ?? "is stale",
           { stale: true },
@@ -1166,7 +1165,10 @@ function bind<DB>(
 
   const ident = (name: string) => sql.identifier(name);
 
-  function withReturning(query: Sql, returning: readonly string[]): Queryable {
+  function withReturning(
+    query: Sql,
+    returning: readonly string[],
+  ): CompiledSql {
     const full =
       returning.length === 0
         ? query
@@ -1193,7 +1195,7 @@ function bind<DB>(
     rows: readonly (readonly unknown[])[],
     onConflict: Sql | undefined,
     returning: readonly string[],
-  ): Queryable {
+  ): CompiledSql {
     let query =
       header.length === 0
         ? sql`INSERT INTO ${ident(source)} DEFAULT VALUES`
@@ -1260,7 +1262,7 @@ function bind<DB>(
     values: Entries,
     filters: Entries,
     returning: readonly string[],
-  ): Queryable {
+  ): CompiledSql {
     const set = sql.splice(
       values.map(([field, value]) => sql`${ident(field)} = ${value}`),
     );
@@ -1274,14 +1276,14 @@ function bind<DB>(
     source: string,
     filters: Entries,
     returning: readonly string[],
-  ): Queryable {
+  ): CompiledSql {
     return withReturning(
       sql`DELETE FROM ${ident(source)} WHERE ${where(filters)}`,
       returning,
     );
   }
 
-  function selectSql(schema: AnySchema, filters: Entries): Queryable {
+  function selectSql(schema: AnySchema, filters: Entries): CompiledSql {
     const columns = sql.splice(schema.persistedFields.map(ident));
     const query =
       filters.length === 0
@@ -1512,7 +1514,7 @@ function bind<DB>(
 
   async function one(
     schema: AnySchema,
-    query: Queryable,
+    query: CompiledSql,
   ): Promise<object | null> {
     const { rows } = await executor.execute(query, schema.source);
     if (rows.length > 1) throw new MultipleResultsError(query.sql, rows.length);
@@ -1520,7 +1522,7 @@ function bind<DB>(
     return row === undefined ? null : load(schema, row, loader);
   }
 
-  function getByQuery(schema: AnySchema, clauses: Values): Queryable {
+  function getByQuery(schema: AnySchema, clauses: Values): CompiledSql {
     const filters = Object.entries(clauses).map(([field, value]) => {
       if (value === null || value === undefined) {
         throw new TypeError(
@@ -1533,7 +1535,7 @@ function bind<DB>(
     return selectSql(schema, dumpFields("query", schema, filters));
   }
 
-  function getQuery(schema: AnySchema, id: unknown): Queryable {
+  function getQuery(schema: AnySchema, id: unknown): CompiledSql {
     const [key, ...rest] = schema.primaryKey;
     if (key === undefined || rest.length > 0) {
       throw new TypeError(
@@ -1551,7 +1553,7 @@ function bind<DB>(
 
   async function oneOrThrow(
     schema: AnySchema,
-    query: Queryable,
+    query: CompiledSql,
   ): Promise<object> {
     const record = await one(schema, query);
     if (record === null) throw new NoResultsError(query.sql);
@@ -1592,7 +1594,7 @@ function bind<DB>(
         ? bound(compiled)
         : { compiled: compiled as CompiledQuery };
     }
-    if (isQueryable(query))
+    if (isCompiledSql(query))
       return { compiled: CompiledQuery.raw(query.sql, [...query.params]) };
     throw new TypeError(
       `Repo.${fn} expects a query ({ sql, params }, sql\`…\` or a Kysely query), got: ${inspect(query)}`,
@@ -1735,15 +1737,15 @@ function bind<DB>(
     return { row, sql: text };
   }
 
-  async function query(input: unknown): Promise<QueryRows<object>> {
+  async function query(input: unknown): Promise<QueryResult<object>> {
     const result = await executor.execute(compileRead(input, "query"));
     return {
       rows: [...result.rows],
-      rowCount: result.numAffectedRows ?? result.rows.length,
+      count: result.numAffectedRows ?? result.rows.length,
     };
   }
 
-  function toSql(input: unknown): Queryable {
+  function toSql(input: unknown): CompiledSql {
     const compiled = isSchema(input)
       ? compileQuery(selectSql(input, []), "toSql")
       : compileQuery(input, "toSql");
@@ -1824,26 +1826,21 @@ function bind<DB>(
     compiled: CompiledQuery,
     source: string | undefined,
     action = writeKinds[compiled.query.kind] ?? "write",
-  ): Promise<QueryResult> {
+  ): Promise<ExecuteResult> {
     try {
       return await executor.execute(compiled, source);
     } catch (error) {
       const [violation] = adapter.toConstraints(error);
       if (violation === undefined) throw error;
-      throw new ConstraintError(
-        action,
-        violation.type,
-        violation.constraint,
-        undefined,
-      );
+      throw new ConstraintError(action, violation.type, violation.constraint);
     }
   }
 
-  async function exec(input: unknown): Promise<ExecResult<object>> {
+  async function exec(input: unknown): Promise<QueryResult<object>> {
     const result = await runWrite(compileQuery(input, "exec"), undefined);
     return {
-      rowCount: result.numAffectedRows ?? result.rows.length,
       rows: [...result.rows],
+      count: result.numAffectedRows ?? result.rows.length,
     };
   }
 

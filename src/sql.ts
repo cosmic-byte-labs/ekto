@@ -1,5 +1,5 @@
 /**
- * Raw SQL: the `sql` template tag (ekto's `fragment`) and `Queryable`, the
+ * Raw SQL: the `sql` template tag (ekto's `fragment`) and `CompiledSql`, the
  * `{ sql, params }` shape the Repo runs.
  *
  * Interpolated values are always bound as parameters, never spliced into the
@@ -14,20 +14,20 @@
  */
 
 /** Already compiled SQL with its parameters; any query builder can produce one. */
-export interface Queryable<Row = unknown> {
+export interface CompiledSql<Row = unknown> {
   readonly sql: string;
   readonly params: readonly unknown[];
   /** Type only: the row type the query returns. */
   readonly __row?: Row;
 }
 
-/** Whether `value` looks like a `Queryable` (`{ sql: string, params: array }`). */
-export function isQueryable(value: unknown): value is Queryable {
+/** Whether `value` looks like a `CompiledSql` (`{ sql: string, params: array }`). */
+export function isCompiledSql(value: unknown): value is CompiledSql {
   return (
     typeof value === "object" &&
     value !== null &&
-    typeof (value as Queryable).sql === "string" &&
-    Array.isArray((value as Queryable).params)
+    typeof (value as CompiledSql).sql === "string" &&
+    Array.isArray((value as CompiledSql).params)
   );
 }
 
@@ -56,7 +56,7 @@ export class Sql<Row = unknown> {
   }
 
   /** The SQL text and parameters for a dialect. */
-  compile(syntax: SqlSyntax): Queryable<Row> {
+  compile(syntax: SqlSyntax): CompiledSql<Row> {
     let text = "";
     const params: unknown[] = [];
     for (const part of this.parts) {
@@ -124,7 +124,7 @@ function tag<Row = Record<string, unknown>>(
  *
  * ```ts
  * const adults = sql`age >= ${18}`;
- * await Repo.query(sql<{ n: number }>`select count(*) as n from users where ${adults}`);
+ * await repo.query(sql<{ n: number }>`select count(*) as n from users where ${adults}`);
  * ```
  */
 export const sql: typeof tag & {

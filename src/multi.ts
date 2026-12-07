@@ -9,7 +9,7 @@
  *   .insert("profile", ({ user }) => profileChangeset(user, params))
  *   .run("email", async (tx, { user }) => sendWelcome(user));
  *
- * const result = await Repo.transact(multi);
+ * const result = await repo.transact(multi);
  * if (result.ok) result.value.user;
  * else console.log(result.step, result.error, result.changesSoFar);
  * ```
@@ -229,7 +229,7 @@ export class Multi<DB = any, C extends Changes = {}> {
     name: N,
     changeset: Changeset<D> | ((changes: C) => Changeset<D>),
     options?: InsertOptions<D> & UpdateOptions<D>,
-  ): Multi<DB, Add<C, N, D>> {
+  ): Multi<DB, Add<C, N, Inserted<D>>> {
     return this.#changeset("insertOrUpdate", name, changeset, options ?? {});
   }
 

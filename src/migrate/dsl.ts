@@ -12,7 +12,7 @@ import type { Kysely } from "kysely";
 // ---------------------------------------------------------------------------
 
 /**
- * A column type: one of ekto's primitive types (`"string"`, `"utc_datetime"`,
+ * A column type: one of ekto's primitive types (`"string"`, `"utcDatetime"`,
  * `"map"`…), a migration type such as `"bigserial"` or `"text"`, any other
  * database type name (passed through), or `["array", type]`.
  */
@@ -338,7 +338,7 @@ export type Command =
 // ---------------------------------------------------------------------------
 
 export interface TimestampsOptions extends ColumnOptions {
-  /** `utc_datetime` by default, as `t.timestamps()` in schemas. */
+  /** `utcDatetime` by default, as `t.timestamps()` in schemas. */
   readonly type?: ColumnType;
   readonly insertedAt?: string | false;
   readonly updatedAt?: string | false;
@@ -441,7 +441,7 @@ function tableBuilder(inCreate: boolean): {
     },
     timestamps(options = {}) {
       const {
-        type = "utc_datetime",
+        type = "utcDatetime",
         insertedAt = "inserted_at",
         updatedAt = "updated_at",
         ...rest

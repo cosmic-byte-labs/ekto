@@ -105,19 +105,26 @@ export class MultiplePrimaryKeyError extends Error {
  * changeset, so their violations are always thrown.
  */
 export class ConstraintError extends Error {
+  /**
+   * What was attempted: `"insert"`, `"update"` or `"delete"`; a write
+   * without a changeset may also be a `"merge"` or, when unknown, a `"write"`.
+   */
+  readonly action: string;
   readonly type: ConstraintType;
   /** The constraint name, or `null` when the database did not report it. */
   readonly constraint: string | null;
+  /** The changeset that was written, or `null` for a write without one. */
+  readonly changeset: AnyChangeset | null;
 
   constructor(
     action: string,
     type: ConstraintType,
     constraint: string | null,
-    changeset: AnyChangeset | undefined,
+    changeset: AnyChangeset | null = null,
   ) {
     const fn = constraintFunction(type);
     let advice: string;
-    if (changeset === undefined) {
+    if (changeset === null) {
       advice =
         "The write bypassed changesets (insertAll, updateAll, deleteAll or exec).\n" +
         `Write through a changeset and call \`${fn}\` on it to get a\n` +
@@ -145,8 +152,10 @@ export class ConstraintError extends Error {
         advice,
     );
     this.name = "ConstraintError";
+    this.action = action;
     this.type = type;
     this.constraint = constraint;
+    this.changeset = changeset;
   }
 }
 
@@ -172,7 +181,7 @@ export class SchemaMismatchError extends Error {
 function constraintFunction(type: ConstraintType): string {
   return {
     unique: "uniqueConstraint",
-    foreign_key: "foreignKeyConstraint",
+    foreignKey: "foreignKeyConstraint",
     check: "checkConstraint",
     exclusion: "exclusionConstraint",
   }[type];
@@ -181,12 +190,12 @@ function constraintFunction(type: ConstraintType): string {
 /**
  * No connection could be checked out of the Repo's pool
  * (DBConnection.ConnectionError): the request waited too long in the queue
- * (`reason` "queue_timeout"), or the pool is stopped.
+ * (`reason` "queueTimeout"), or the pool is stopped.
  */
 export class ConnectionError extends Error {
-  readonly reason: "error" | "queue_timeout";
+  readonly reason: "error" | "queueTimeout";
 
-  constructor(message: string, reason: "error" | "queue_timeout" = "error") {
+  constructor(message: string, reason: "error" | "queueTimeout" = "error") {
     super(message);
     this.name = "ConnectionError";
     this.reason = reason;

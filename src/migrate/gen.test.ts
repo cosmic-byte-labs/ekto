@@ -76,7 +76,15 @@ describe("parseAttrs (mix phx.gen.schema attributes)", () => {
     };
     const schema = schemaSource(spec);
     assert.match(schema, /export const Post = schema\("posts", \{/);
-    assert.match(schema, /cast\(post, attrs, \["title"\]\)/, "no references");
+    assert.match(
+      schema,
+      /return cast\(post, attrs, \["title"\]\)\.validateRequired\(\["title"\]\);/,
+      "no references, and the steps are chained",
+    );
+    assert.match(
+      schema,
+      /^import \{ type Changeset, cast, type Infer, type New, schema, t \} from "ekto";/,
+    );
     const migration = migrationSource(spec);
     assert.match(
       migration,
@@ -113,7 +121,12 @@ describe("parseAttrs (mix phx.gen.schema attributes)", () => {
       attrs: parseAttrs(["title:unique"]),
     };
     const schema = schemaSource(spec, "js");
+    assert.match(schema, /^import \{ cast, schema, t \} from "ekto";/);
     assert.match(schema, /export function changeset\(post, attrs\) \{/);
+    assert.match(
+      schema,
+      /\.validateRequired\(\["title"\]\)\n {4}\.uniqueConstraint\("title"\);/,
+    );
     assert.doesNotMatch(schema, /\btype\b|Infer|New|Changeset/);
     const kysely = kyselyMigrationSource(spec, postgres(), "js");
     assert.match(kysely, /^export async function up\(db\) \{/);
@@ -363,9 +376,9 @@ describe("ekto gen.schema", () => {
       "Accounts.User",
       "users",
       "email:string:unique",
-      "--schemas",
+      "--schemas-folder",
       join(dir, "schemas"),
-      "--migrations",
+      "--migrations-folder",
       join(dir, "migrations"),
       "--config",
       join(dir, "none.ts"),
@@ -394,7 +407,14 @@ describe("ekto gen.schema", () => {
     );
     lines.length = 0;
     await main(
-      ["gen.schema", "Person", "people", "--no-migration", "--schemas", dir],
+      [
+        "gen.schema",
+        "Person",
+        "people",
+        "--no-migration",
+        "--schemas-folder",
+        dir,
+      ],
       (l) => lines.push(l),
     );
     assert.deepEqual(lines, [`* creating ${join(dir, "person.ts")}`]);
@@ -405,9 +425,9 @@ describe("ekto gen.schema", () => {
         "Robot",
         "robots",
         "--js",
-        "--schemas",
+        "--schemas-folder",
         dir,
-        "--migrations",
+        "--migrations-folder",
         dir,
       ],
       (l) => lines.push(l),
@@ -416,7 +436,7 @@ describe("ekto gen.schema", () => {
     assert.equal(lines[0], `* creating ${join(dir, "robot.js")}`);
     assert.match(lines[1] ?? "", /_create_robots\.js$/);
     await assert.rejects(
-      main([...args, "--migration", "kysely"], () => {}),
+      main([...args, "--migration-format", "kysely"], () => {}),
       /Kysely migrations need the adapter/,
     );
   });
@@ -581,8 +601,8 @@ function fromDatabase(
         source,
         /cast\(\w+, attrs, \["email", "nickname", "role"\]\)/,
       );
-      assert.match(source, /validateRequired\(\["email"\]\)/);
-      assert.match(source, /uniqueConstraint\("email"\)/);
+      assert.match(source, /\.validateRequired\(\["email"\]\)/);
+      assert.match(source, /\.uniqueConstraint\("email"\)/);
 
       const Org = (await link(join(folder, "org.ts"))).Org;
       const Member = await link(join(folder, schemaFile(memberName)));

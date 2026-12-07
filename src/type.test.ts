@@ -215,7 +215,7 @@ describe("date and time", () => {
   });
 });
 
-describe("utc_datetime", () => {
+describe("utcDatetime", () => {
   test("casts ISO 8601 with offsets to UTC", () => {
     assert.deepEqual(
       castOk(utcDatetime, "2026-01-02T10:30:00+02:00"),
@@ -254,7 +254,7 @@ describe("utc_datetime", () => {
     castFails(utcDatetime, 0);
   });
 
-  test("dumping a utc_datetime with milliseconds throws, as Ecto raises", () => {
+  test("dumping a utcDatetime with milliseconds throws, as Ecto raises", () => {
     assert.throws(
       () => dumpValue(utcDatetime, new Date("2026-01-02T10:30:00.5Z")),
       TypeError,

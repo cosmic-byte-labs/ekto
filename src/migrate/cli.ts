@@ -27,6 +27,19 @@ import { createMigrator, fileMigrations } from "./runner.ts";
 
 export { generate };
 
+/**
+ * The configuration of the `ekto` command: what `ekto.config.ts` exports by
+ * default, or what the function it exports returns.
+ *
+ * ```ts
+ * import type { EktoConfig } from "ekto/migrate";
+ * import { postgres } from "ekto/postgres";
+ *
+ * export default {
+ *   repo: { adapter: postgres(), url: process.env.DATABASE_URL },
+ * } satisfies EktoConfig;
+ * ```
+ */
 export interface EktoConfig {
   /**
    * The Repo's configuration, e.g. `{ adapter: postgres(), url }`; the
@@ -84,10 +97,11 @@ options:
   --no-lock             do not lock the migrations table
   --pool-size N         migrate, rollback and status: the Repo's pool size (default 2)
   --config FILE         configuration file (default: ekto.config.ts or .js)
-  --migrations DIR      migrations folder (overrides the configuration)
-  --schemas DIR         schemas folder, for gen.schema (overrides the configuration)
-  --migration FORMAT    gen.schema's migration: ekto, kysely or none
-  --no-migration        as --migration none
+  --migrations-folder DIR  migrations folder (overrides the configuration)
+  --schemas-folder DIR  schemas folder, for gen.schema and gen.schemas
+                        (overrides the configuration)
+  --migration-format FORMAT  gen.schema's migration: ekto, kysely or none
+  --no-migration        as --migration-format none
   --binary-id           gen.schema: UUID primary key and references
   --no-binary-id        gen.schema: bigserial primary key (overrides the configuration)
   --js                  gen.*: write JavaScript files (or language: "js" in the config)
@@ -133,15 +147,15 @@ export async function main(
     allowPositionals: true,
     options: {
       config: { type: "string" },
-      migrations: { type: "string" },
+      "migrations-folder": { type: "string" },
       step: { type: "string" },
       to: { type: "string" },
       "to-exclusive": { type: "string" },
       all: { type: "boolean" },
       "no-lock": { type: "boolean" },
       "pool-size": { type: "string" },
-      schemas: { type: "string" },
-      migration: { type: "string" },
+      "schemas-folder": { type: "string" },
+      "migration-format": { type: "string" },
       "no-migration": { type: "boolean" },
       "binary-id": { type: "boolean" },
       "no-binary-id": { type: "boolean" },
@@ -191,7 +205,7 @@ export async function main(
       if (values.config !== undefined) throw error;
     }
     const migrationsFolder =
-      values.migrations ?? config?.migrationsFolder ?? "migrations";
+      values["migrations-folder"] ?? config?.migrationsFolder ?? "migrations";
     const language = languageOf(config);
     let files: string[];
     if (command === "gen.migration") {
@@ -215,11 +229,11 @@ export async function main(
         { name, table, attrs: parseAttrs(attrs, { binaryId }), binaryId },
         {
           schemasFolder:
-            values.schemas ?? config?.schemasFolder ?? "src/schemas",
+            values["schemas-folder"] ?? config?.schemasFolder ?? "src/schemas",
           migrationsFolder,
           migration: values["no-migration"]
             ? "none"
-            : ((values.migration as MigrationFormat | undefined) ??
+            : ((values["migration-format"] as MigrationFormat | undefined) ??
               config?.migrationFormat ??
               "ekto"),
           ...(config && { adapter: config.repo.adapter }),
@@ -249,7 +263,7 @@ export async function main(
         repo.adapter,
         {
           schemasFolder:
-            values.schemas ?? config.schemasFolder ?? "src/schemas",
+            values["schemas-folder"] ?? config.schemasFolder ?? "src/schemas",
           ...(tables && { tables }),
           language: languageOf(config),
           exclude: [
@@ -282,7 +296,7 @@ export async function main(
     const migrator = createMigrator({
       repo,
       migrations: fileMigrations(
-        values.migrations ?? config.migrationsFolder ?? "migrations",
+        values["migrations-folder"] ?? config.migrationsFolder ?? "migrations",
       ),
       ...(config.migrationSource !== undefined && {
         migrationSource: config.migrationSource,

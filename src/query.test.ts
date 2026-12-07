@@ -694,7 +694,7 @@ function suite(
           .set((eb) => ({ views: eb("views", "+", 10) }))
           .where("user_id", "=", ann.id),
       );
-      assert.equal(updated.rowCount, 2);
+      assert.equal(updated.count, 2);
       const inserted = await repo.exec(
         kysely
           .insertInto("q_posts")

@@ -6,15 +6,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import type { Kysely } from "kysely";
 import sqlite3 from "sqlite3";
 import { hasMany } from "../association.ts";
-import {
-  cast,
-  change,
-  checkConstraint,
-  foreignKeyConstraint,
-  pipe,
-  uniqueConstraint,
-  validateRequired,
-} from "../changeset.ts";
+import { cast, change } from "../changeset.ts";
 import { ConstraintError } from "../errors.ts";
 import { createRepo, type Repo } from "../repo.ts";
 import { type Infer, type New, schema, t } from "../schema.ts";
@@ -34,19 +26,19 @@ describe("sqlite adapter", () => {
     assert.deepEqual(adapter.load("map", { a: 1 }), { a: 1 });
     assert.equal(adapter.load("map", "{nope"), "{nope");
     assert.deepEqual(
-      adapter.load(["array", "utc_datetime"], '["2026-01-02T10:30:00Z",null]'),
+      adapter.load(["array", "utcDatetime"], '["2026-01-02T10:30:00Z",null]'),
       [new Date("2026-01-02T10:30:00Z"), null],
     );
   });
 
   test("loads date-times as UTC and drops fractional seconds of times", () => {
     assert.deepEqual(
-      adapter.load("utc_datetime", "2026-01-02 10:30:00"),
+      adapter.load("utcDatetime", "2026-01-02 10:30:00"),
       new Date("2026-01-02T10:30:00Z"),
       "CURRENT_TIMESTAMP text",
     );
     assert.deepEqual(
-      adapter.load("utc_datetime_msec", "2026-01-02T10:30:00.123456+0200"),
+      adapter.load("utcDatetimeMsec", "2026-01-02T10:30:00.123456+0200"),
       new Date("2026-01-02T08:30:00.123Z"),
     );
     assert.equal(adapter.load("time", "07:30:00.5"), "07:30:00");
@@ -58,9 +50,9 @@ describe("sqlite adapter", () => {
     assert.equal(adapter.dump("map", { a: [1] }), '{"a":[1]}');
     assert.equal(adapter.dump(["array", "string"], ["a", null]), '["a",null]');
     const date = new Date("2026-01-02T10:30:00Z");
-    assert.equal(adapter.dump("utc_datetime", date), "2026-01-02T10:30:00Z");
+    assert.equal(adapter.dump("utcDatetime", date), "2026-01-02T10:30:00Z");
     assert.equal(
-      adapter.dump("utc_datetime_msec", date),
+      adapter.dump("utcDatetimeMsec", date),
       "2026-01-02T10:30:00.000Z",
     );
   });
@@ -97,7 +89,7 @@ describe("sqlite adapter", () => {
     );
     assert.deepEqual(
       adapter.toConstraints(error("FOREIGN KEY constraint failed")),
-      [{ type: "foreign_key", constraint: null }],
+      [{ type: "foreignKey", constraint: null }],
     );
     assert.deepEqual(
       adapter.toConstraints(error("NOT NULL constraint failed: users.email")),
@@ -186,20 +178,18 @@ const userChangeset = (
   data: Infer<typeof User> | New<typeof User>,
   params: Record<string, unknown>,
 ) =>
-  pipe(
-    cast(data, params, [
-      "email",
-      "admin",
-      "score",
-      "tags",
-      "settings",
-      "birthday",
-      "avatar",
-      "age",
-    ]),
-    validateRequired(["email"]),
-    uniqueConstraint("email"),
-  );
+  cast(data, params, [
+    "email",
+    "admin",
+    "score",
+    "tags",
+    "settings",
+    "birthday",
+    "avatar",
+    "age",
+  ])
+    .validateRequired(["email"])
+    .uniqueConstraint("email");
 
 /** A second connection to the file, beside the Repo's. */
 function side(file: string) {
@@ -310,7 +300,7 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
     test("check violations become changeset errors", async () => {
       const user = await insertUser();
       const result = await Repo.update(
-        checkConstraint(change(user, { age: -1 }), "age", {
+        change(user, { age: -1 }).checkConstraint("age", {
           name: "age_must_be_positive",
         }),
       );
@@ -321,14 +311,13 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
     test("foreign key violations are always thrown, without a name", async () => {
       await assert.rejects(
         Repo.insert(
-          foreignKeyConstraint(
-            change(Post.new({ title: "Hi", user_id: 42 })),
+          change(Post.new({ title: "Hi", user_id: 42 })).foreignKeyConstraint(
             "user_id",
           ),
         ),
         (e: unknown) =>
           e instanceof ConstraintError &&
-          e.type === "foreign_key" &&
+          e.type === "foreignKey" &&
           e.constraint === null,
       );
     });

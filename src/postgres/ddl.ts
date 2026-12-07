@@ -34,8 +34,8 @@ const DB_TYPES: Readonly<Record<string, string>> = {
   binary: "bytea",
   map: "jsonb",
   uuid: "uuid",
-  utc_datetime: "timestamp",
-  utc_datetime_msec: "timestamp",
+  utcDatetime: "timestamp",
+  utcDatetimeMsec: "timestamp",
 };
 
 function dbType(type: ColumnType): string {
@@ -45,9 +45,9 @@ function dbType(type: ColumnType): string {
 
 function columnTypeName(type: ColumnType, options: ColumnOptions): string {
   if (typeof type !== "string") return `${columnTypeName(type[1], options)}[]`;
-  if (type === "time" || type === "utc_datetime") return `${dbType(type)}(0)`;
+  if (type === "time" || type === "utcDatetime") return `${dbType(type)}(0)`;
   const name = dbType(type);
-  if (type === "utc_datetime_msec")
+  if (type === "utcDatetimeMsec")
     return options.precision === undefined
       ? name
       : `${name}(${options.precision})`;

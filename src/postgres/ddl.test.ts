@@ -33,7 +33,7 @@ describe("PostgreSQL DDL", () => {
             default: fragment("expr"),
           });
           t.add("on_hand", "integer", { default: 0, null: true });
-          t.add("published_at", "utc_datetime", { null: true });
+          t.add("published_at", "utcDatetime", { null: true });
           t.add("is_active", "boolean", { default: true });
           t.add("tags", ["array", "string"], { default: ["foo", "bar"] });
           t.add("meta", "map", { default: { a: 1 } });
@@ -269,8 +269,8 @@ describe("PostgreSQL DDL", () => {
       ddl((m) =>
         m.create(table("t"), (t) => {
           t.add("a", "uuid");
-          t.add("b", "utc_datetime_msec");
-          t.add("c", "utc_datetime_msec", { precision: 3 });
+          t.add("b", "utcDatetimeMsec");
+          t.add("c", "utcDatetimeMsec", { precision: 3 });
           t.add("d", "time");
           t.add("e", "decimal");
           t.add("f", "id");

@@ -137,23 +137,17 @@ constraint when working with our changeset.
 
 ```ts
 // In src/relationships/relationship.ts
-import {
-  type Changeset,
-  cast,
-  type New,
-  pipe,
-  uniqueConstraint,
-} from "ekto";
+import { type Changeset, cast, type New } from "ekto";
 
 export function changeset<
   D extends Relationship | New<typeof Relationship>,
 >(relationship: D | Changeset<D>, params: unknown = {}): Changeset<D> {
-  return pipe(
-    cast(relationship, params, ["person_id", "relation_id"]),
-    uniqueConstraint(["person_id", "relation_id"], {
-      name: "relationships_person_id_relation_id_index",
-    }),
-  );
+  return cast(relationship, params, [
+    "person_id",
+    "relation_id",
+  ]).uniqueConstraint(["person_id", "relation_id"], {
+    name: "relationships_person_id_relation_id_index",
+  });
 }
 ```
 

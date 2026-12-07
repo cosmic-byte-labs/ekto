@@ -25,7 +25,7 @@ import type {
   DdlCommand,
   Reference,
 } from "./migrate/dsl.ts";
-import type { Queryable, SqlSyntax } from "./sql.ts";
+import type { CompiledSql, SqlSyntax } from "./sql.ts";
 import type { PrimitiveType } from "./type.ts";
 
 /**
@@ -199,7 +199,7 @@ export interface ConstraintViolation {
 }
 
 /** The rows a query returned and the number of rows it affected. */
-export interface QueryResult {
+export interface ExecuteResult {
   readonly rows: readonly Record<string, unknown>[];
   readonly numAffectedRows: number | undefined;
 }
@@ -292,12 +292,12 @@ export class Executor<DB = unknown> {
    * plugins see the query they compiled.
    */
   async execute(
-    query: Queryable | CompiledQuery,
+    query: CompiledSql | CompiledQuery,
     source: string | undefined = undefined,
-  ): Promise<QueryResult> {
+  ): Promise<ExecuteResult> {
     const compiled = isCompiledQuery(query)
       ? query
-      : CompiledQuery.raw(query.sql, [...(query as Queryable).params]);
+      : CompiledQuery.raw(query.sql, [...(query as CompiledSql).params]);
     const start = performance.now();
     let error: unknown;
     try {

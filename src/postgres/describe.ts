@@ -38,7 +38,7 @@ function columnType(
     return inner === undefined ? undefined : ["array", inner];
   }
   if (udt === "timestamp" || udt === "timestamptz")
-    return precision === 0 ? "utc_datetime" : "utc_datetime_msec";
+    return precision === 0 ? "utcDatetime" : "utcDatetimeMsec";
   return TYPES[udt];
 }
 

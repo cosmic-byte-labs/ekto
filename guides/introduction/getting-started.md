@@ -302,10 +302,8 @@ import {
   cast,
   type Infer,
   type New,
-  pipe,
   schema,
   t,
-  validateRequired,
 } from "ekto";
 
 // The schema is the same
@@ -314,10 +312,11 @@ export function changeset<D extends Person | New<typeof Person>>(
   person: D | Changeset<D>,
   params: unknown = {},
 ): Changeset<D> {
-  return pipe(
-    cast(person, params, ["first_name", "last_name", "age"]),
-    validateRequired(["first_name", "last_name"]),
-  );
+  return cast(person, params, [
+    "first_name",
+    "last_name",
+    "age",
+  ]).validateRequired(["first_name", "last_name"]);
 }
 ```
 
@@ -325,9 +324,10 @@ This changeset takes a `person` and a set of params, which are to be the changes
 person. The `changeset` function first casts the `first_name`, `last_name` and `age` keys from
 the parameters passed in to the changeset. Casting tells the changeset what parameters are
 allowed to be passed through in this changeset, and anything not in the list will be ignored.
-`pipe` passes the changeset through each step in turn.
+`cast` returns the changeset, and each validation is a method on it that returns a new changeset,
+so the steps chain one after another.
 
-On the next line, we call `validateRequired` which says that, for this changeset, we expect
+After the cast, we call `validateRequired` which says that, for this changeset, we expect
 `first_name` and `last_name` to have values specified. Let's use this changeset to attempt to
 create a new record without a `first_name` and `last_name`:
 
@@ -467,12 +467,10 @@ what would be returned:
 ```
 
 To display these error messages in a human friendly way, we can use
-{@link ekto!traverseErrors | traverseErrors}, which fills the metadata into the messages:
+{@link ekto!Changeset.traverseErrors | traverseErrors}, which fills the metadata into the messages:
 
 ```ts
-import { traverseErrors } from "ekto";
-
-traverseErrors(cs);
+cs.traverseErrors();
 // {
 //   last_name: ["can't be blank"],
 //   first_name: ["can't be blank"],
@@ -497,6 +495,50 @@ InvalidChangesetError: could not perform insert because changeset is invalid: la
 The error's `changeset` holds the changes and the errors. This can be useful if you want to
 insert a bunch of data and then have an exception thrown if that data is not inserted correctly
 at all.
+
+### Validations of your own
+
+The built-in validations will not cover every rule of your application. For a rule about one
+field, {@link ekto!Changeset.validateChange | validateChange} takes a function that is given the
+field's new value and returns the errors to add:
+
+```ts
+cs.validateChange("age", (field, age) =>
+  age > 150 ? [[field, "is not a plausible age"]] : [],
+);
+```
+
+A rule about several fields is a step of your own: a function that takes a changeset and returns
+a changeset. Inside it you have the same methods as everywhere else, such as
+{@link ekto!Changeset.getField | getField} to read a value and
+{@link ekto!Changeset.addError | addError} to add an error:
+
+```ts
+function validateNames<D extends Person | New<typeof Person>>(
+  cs: Changeset<D>,
+): Changeset<D> {
+  const first = cs.getField("first_name");
+  if (first === null || first !== cs.getField("last_name")) return cs;
+  return cs.addError("last_name", "must differ from the first name");
+}
+```
+
+{@link ekto!Changeset.pipe | pipe} calls such a function in the chain, between the other steps:
+
+```ts
+export function changeset<D extends Person | New<typeof Person>>(
+  person: D | Changeset<D>,
+  params: unknown = {},
+): Changeset<D> {
+  return cast(person, params, ["first_name", "last_name", "age"])
+    .validateRequired(["first_name", "last_name"])
+    .pipe(validateNames);
+}
+```
+
+`cs.pipe(validateNames)` is the same as `validateNames(cs)`; it only keeps the steps in the order
+they run. Since a step is a plain function, you can test it on its own and share it between
+changesets.
 
 Now that we've covered inserting data into the database, let's look at how we can pull that data
 back out.

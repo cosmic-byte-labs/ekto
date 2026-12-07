@@ -54,8 +54,8 @@ export type SqliteTypes = {
   readonly uuid: DriverValue<string>;
   readonly date: DriverValue<string>;
   readonly time: DriverValue<string>;
-  readonly utc_datetime: DriverValue<string>;
-  readonly utc_datetime_msec: DriverValue<string>;
+  readonly utcDatetime: DriverValue<string>;
+  readonly utcDatetimeMsec: DriverValue<string>;
   readonly any: DriverValue<unknown>;
   readonly array: DriverValue<string>;
 };
@@ -128,8 +128,8 @@ function loadValue(type: PrimitiveType, value: unknown): unknown {
     case "time":
       // Ecto's :time has no fractional seconds.
       return typeof value === "string" ? value.replace(/\.\d+$/, "") : value;
-    case "utc_datetime":
-    case "utc_datetime_msec":
+    case "utcDatetime":
+    case "utcDatetimeMsec":
       return loadDatetime(value);
     default:
       return value;
@@ -147,12 +147,12 @@ function dumpValue(type: PrimitiveType, value: unknown): unknown {
       return value === true ? 1 : value === false ? 0 : value;
     case "map":
       return typeof value === "string" ? value : JSON.stringify(value);
-    case "utc_datetime":
+    case "utcDatetime":
       // DateTime.to_iso8601/1 of a second-precision datetime: no fraction.
       return value instanceof Date
         ? value.toISOString().replace(/\.000Z$/, "Z")
         : value;
-    case "utc_datetime_msec":
+    case "utcDatetimeMsec":
       return value instanceof Date ? value.toISOString() : value;
     default:
       return value;
@@ -203,7 +203,7 @@ function toConstraints(error: unknown): readonly ConstraintViolation[] {
   }
   // SQLite does not say which foreign key failed.
   if (message === "FOREIGN KEY constraint failed")
-    return [{ type: "foreign_key", constraint: null }];
+    return [{ type: "foreignKey", constraint: null }];
   const check = /^CHECK constraint failed: (.+)$/.exec(message)?.[1];
   if (check !== undefined) return [{ type: "check", constraint: check }];
   return [];
@@ -472,5 +472,3 @@ export function sqlite(options: SqliteOptions = {}): Adapter {
     describeTables,
   });
 }
-
-export { sqliteDdl };

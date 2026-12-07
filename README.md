@@ -93,12 +93,10 @@ type DB = KyselyDB<[typeof User, typeof Post]>;
 ```ts
 import { z } from "zod";
 
-const cs = pipe(
-  cast(User.new(), params, ["email", "name"]),
-  validateRequired(["email"]),
-  validateWith("email", z.email()),
-  uniqueConstraint("email"),
-);
+const cs = cast(User.new(), params, ["email", "name"])
+  .validateRequired(["email"])
+  .validateWith("email", z.email())
+  .uniqueConstraint("email");
 ```
 
 **Writes return a result instead of throwing on invalid input**, each with an `…OrThrow`
@@ -106,7 +104,7 @@ variant. Also upserts, bulk writes and optimistic locking. See [Repo](#repo).
 
 ```ts
 const result = await repo.insert(cs);
-if (!result.ok) traverseErrors(result.changeset);
+if (!result.ok) result.changeset.traverseErrors();
 // { email: ["has already been taken"] }
 
 await repo.insertAll(User, rows, { onConflict: "nothing" });
@@ -204,12 +202,8 @@ import {
   cast,
   type Infer,
   type New,
-  pipe,
   schema,
   t,
-  uniqueConstraint,
-  validateFormat,
-  validateRequired,
 } from "ekto";
 
 export const User = schema("users", {
@@ -224,12 +218,10 @@ export function changeset<D extends User | New<typeof User>>(
   user: D | Changeset<D>,
   attrs: unknown,
 ): Changeset<D> {
-  return pipe(
-    cast(user, attrs, ["email", "name"]),
-    validateRequired(["email"]),
-    validateFormat("email", /@/),
-    uniqueConstraint("email"),
-  );
+  return cast(user, attrs, ["email", "name"])
+    .validateRequired(["email"])
+    .validateFormat("email", /@/)
+    .uniqueConstraint("email");
 }
 ```
 
@@ -256,7 +248,6 @@ export const { from, kysely } = queries<DB>();
 Insert a record and read it back:
 
 ```ts
-import { traverseErrors } from "ekto";
 import { repo } from "./repo.ts";
 import { changeset, User } from "./schemas/user.ts";
 
@@ -267,7 +258,7 @@ const result = await repo.insert(
 if (result.ok) {
   console.log(result.value.id); // the generated id
 } else {
-  console.log(traverseErrors(result.changeset));
+  console.log(result.changeset.traverseErrors());
   // { email: ["has already been taken"] }
 }
 
@@ -411,31 +402,26 @@ goes through a join table. `buildAssoc(user, "posts", { title: "Hi" })` builds a
 </picture>
 
 A changeset holds the changes to a record, the errors found so far and the constraints to check
-when it is written. Every function returns a new changeset. Called with a changeset first, a
-function applies directly; called without, it returns a step for `pipe`:
+when it is written. `cast` or `change` starts one, and everything after that is a method on it. A
+changeset is never changed in place: each step returns a new one, so the steps chain:
 
 ```ts
-import {
-  cast,
-  pipe,
-  validateInclusion,
-  validateLength,
-  validateNumber,
-  validateRequired,
-} from "ekto";
+import { cast } from "ekto";
 
-const cs = pipe(
-  cast(Post.new(), params, ["title", "body", "status", "author_id"]),
-  validateRequired(["title", "author_id"]),
-  validateLength("title", { min: 3, max: 120 }),
-  validateInclusion("status", ["draft", "published"]),
-);
+const cs = cast(Post.new(), params, [
+  "title",
+  "body",
+  "status",
+  "author_id",
+])
+  .validateRequired(["title", "author_id"])
+  .validateLength("title", { min: 3, max: 120 })
+  .validateInclusion("status", ["draft", "published"]);
 
 cs.valid; // false when there are errors
 cs.changes; // { title: "Hello", ... }
 cs.errors; // [{ field, message, meta }], newest first
-
-const same = validateNumber(cs, "author_id", { greaterThan: 0 });
+cs.getField("title"); // the change, or else the record's value
 ```
 
 `cast` keeps only the permitted fields and casts each value to the field's type; a value that
@@ -446,17 +432,55 @@ Each error is a message template and its metadata, so it can be translated or re
 `traverseErrors` turns them into messages per field:
 
 ```ts
-traverseErrors(cs);
+cs.traverseErrors();
 // {
 //   title: ["should be at least 3 character(s)"],
 //   author_id: ["can't be blank"],
 // }
 ```
 
-Other validations: `validateFormat`, `validateExclusion`, `validateSubset`,
-`validateConfirmation`, `validateAcceptance`, `validateChange` (a custom validator) and
-`validateWith` (any synchronous Standard Schema validator). `schemaless(types, data)` makes a
-changeset over plain data, such as a search form.
+Other validations: `validateFormat`, `validateNumber`, `validateExclusion`, `validateSubset`,
+`validateConfirmation`, `validateAcceptance` and `validateWith` (any synchronous Standard Schema
+validator). `schemaless(types, data)` makes a changeset over plain data, such as a search form.
+
+### Your own validations
+
+`validateChange` checks one field with a function of yours, which returns the errors to add. It
+runs only when the field has a change that is not `null`:
+
+```ts
+const cs = cast(Post.new(), params, ["title"]).validateChange(
+  "title",
+  (field, title) =>
+    title.endsWith("!") ? [[field, "must not shout"]] : [],
+);
+```
+
+A rule over several fields, or a group of steps to reuse, is a function from a changeset to a
+changeset. `pipe` calls it in the chain, so it reads in order with the built-in steps:
+
+```ts
+import { type Changeset, cast, type New } from "ekto";
+
+// A published post needs a body
+function validatePublished<D extends Post | New<typeof Post>>(
+  cs: Changeset<D>,
+): Changeset<D> {
+  if (cs.getField("status") !== "published") return cs;
+  return cs.validateRequired("body", {
+    message: "is needed to publish",
+  });
+}
+
+const cs = cast(Post.new(), params, ["title", "body", "status"])
+  .validateRequired("title")
+  .pipe(validatePublished)
+  .uniqueConstraint("title");
+```
+
+`pipe(fn)` is `fn(changeset)`, and nothing more: a step is a plain function, to be tested and
+shared like any other. A step that takes options is a function that returns the step, such as
+a `maxWords(field, max)` of yours: `.pipe(maxWords("title", 12))`.
 
 ### Constraints
 
@@ -464,15 +488,13 @@ Validations run in memory. Constraints are checked by the database, and the chan
 to report them:
 
 ```ts
-const cs = pipe(
-  cast(Post.new(), params, ["title", "author_id"]),
-  uniqueConstraint("title"), // index posts_title_index
-  foreignKeyConstraint("author_id"), // constraint posts_author_id_fkey
-  checkConstraint("views", { name: "views_must_be_positive" }),
-);
+const cs = cast(Post.new(), params, ["title", "author_id"])
+  .uniqueConstraint("title") // index posts_title_index
+  .foreignKeyConstraint("author_id") // constraint posts_author_id_fkey
+  .checkConstraint("views", { name: "views_must_be_positive" });
 
 const result = await repo.insert(cs);
-if (!result.ok) traverseErrors(result.changeset);
+if (!result.ok) result.changeset.traverseErrors();
 // { author_id: ["does not exist"] }
 ```
 
@@ -482,9 +504,9 @@ SQLite reports unique violations by column, which ekto maps to the conventional 
 foreign key violations without a name, so on SQLite those are always thrown. A violation the
 changeset does not declare is thrown as `ConstraintError`.
 
-`optimisticLock(user, "lock_version")` makes updates and deletes match only while the version is
-unchanged, and throws `StaleEntryError` otherwise. `prepareChanges(cs, fn)` runs `fn` inside the
-write's transaction, with `changeset.repo` set.
+`change(user).optimisticLock("lock_version")` makes updates and deletes match only while the
+version is unchanged, and throws `StaleEntryError` otherwise. `cs.prepareChanges(fn)` runs `fn`
+inside the write's transaction, with `changeset.repo` set.
 
 ## Queries
 
@@ -720,12 +742,13 @@ The command reads `ekto.config.ts` (or `.js`) in the working directory:
 
 ```ts
 // ekto.config.ts
+import type { EktoConfig } from "ekto/migrate";
 import { postgres } from "ekto/postgres";
 
 export default {
   repo: { adapter: postgres(), url: process.env.DATABASE_URL },
   migrationsFolder: "migrations",
-};
+} satisfies EktoConfig;
 ```
 
 ```bash
@@ -746,9 +769,11 @@ TypeScript.
 `migrate`, `rollback` and `status` start the Repo with a pool of 2 (`--pool-size N`). On PostgreSQL
 the migration lock holds one connection while another runs the migration, so a pool of one fails.
 `migrationLock: "pgAdvisoryLock"` in the config takes a PostgreSQL advisory lock instead of locking
-the migrations table in a transaction. Other options: `--config`, `--migrations`, `--no-lock`, and
-for `gen.schema` `--binary-id` (UUID keys, or `binaryId: true` in the config) and
-`--migration ekto|kysely|none`. `ekto --help` lists them all.
+the migrations table in a transaction. Other options: `--config`, `--no-lock`, and
+`--migrations-folder` and `--schemas-folder`, which override the config's `migrationsFolder` and
+`schemasFolder`. For `gen.schema` there are `--binary-id` (UUID keys, or `binaryId: true` in the
+config) and `--migration-format ekto|kysely|none` (`migrationFormat` in the config).
+`ekto --help` lists them all.
 
 Migrations can also run from code:
 

@@ -76,7 +76,7 @@ describe("ConnectionPool", () => {
     await pool.checkout();
     await assert.rejects(pool.checkout(), (error: unknown) => {
       assert.ok(error instanceof ConnectionError);
-      assert.equal(error.reason, "queue_timeout");
+      assert.equal(error.reason, "queueTimeout");
       assert.match(error.message, /dropped from queue after \d+ms/);
       return true;
     });

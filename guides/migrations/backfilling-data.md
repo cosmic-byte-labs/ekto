@@ -139,8 +139,8 @@ Finally, to manage these data migrations separately, we need to:
 2. Run the data migrations manually.
 
 If you have the `ekto` command available in production, you can use
-`ekto migrate --migrations data_migrations`. Otherwise, run them from code, for example from a
-script your deployment runs, with `createMigrator` and the data migrations' folder:
+`ekto migrate --migrations-folder data_migrations`. Otherwise, run them from code, for example
+from a script your deployment runs, with `createMigrator` and the data migrations' folder:
 
 ```ts
 // scripts/migrate-data.ts
@@ -253,8 +253,8 @@ The migration's `down` does nothing, so it can be rolled back without undoing th
 To test it in development/test environments:
 
 ```bash
-npx ekto gen.migration --migrations data_migrations backfill_posts
-npx ekto migrate --migrations data_migrations
+npx ekto gen.migration --migrations-folder data_migrations backfill_posts
+npx ekto migrate --migrations-folder data_migrations
 ```
 
 ## Batching arbitrary data
@@ -459,8 +459,8 @@ batches run, as Ecto's `flush()` would ensure.
 And to test in development/test environments:
 
 ```bash
-npx ekto gen.migration --migrations data_migrations backfill_weather
-npx ekto migrate --migrations data_migrations
+npx ekto gen.migration --migrations-folder data_migrations backfill_weather
+npx ekto migrate --migrations-folder data_migrations
 ```
 
 ---

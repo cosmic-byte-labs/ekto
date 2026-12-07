@@ -468,7 +468,7 @@ type PreloadValue<DB, R> =
  * refining the query, or `[refine, nested]`.
  *
  * ```ts
- * Repo.preload(users, ["profile", { posts: [(q) => q.orderBy("id"), "tags"] }]);
+ * repo.preload(users, ["profile", { posts: [(q) => q.orderBy("id"), "tags"] }]);
  * ```
  */
 // biome-ignore lint/suspicious/noExplicitAny: the database type defaults to any, as for Repo

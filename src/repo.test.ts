@@ -3,20 +3,11 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { CompiledQuery, type Kysely, sql as ksql } from "kysely";
 import type { QueryEvent } from "./adapter.ts";
 import {
-  addError,
   Changeset,
   cast,
   change,
-  checkConstraint,
-  foreignKeyConstraint,
   InvalidChangesetError,
-  optimisticLock,
-  pipe,
-  prepareChanges,
-  putChange,
   schemaless,
-  uniqueConstraint,
-  validateRequired,
 } from "./changeset.ts";
 import {
   ChangeError,
@@ -96,21 +87,18 @@ const userChangeset = (
   data: Infer<typeof User> | New<typeof User>,
   params: Record<string, unknown>,
 ) =>
-  pipe(
-    cast(data, params, [
-      "email",
-      "name",
-      "age",
-      "score",
-      "tags",
-      "settings",
-      "birthday",
-      "wakes_at",
-      "avatar",
-      "password",
-    ]),
-    validateRequired(["email"]),
-  );
+  cast(data, params, [
+    "email",
+    "name",
+    "age",
+    "score",
+    "tags",
+    "settings",
+    "birthday",
+    "wakes_at",
+    "avatar",
+    "password",
+  ]).validateRequired(["email"]);
 
 describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
   let db: Kysely<DB>;
@@ -266,8 +254,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     });
 
     test("throws ChangeError for values that do not match the type", async () => {
-      const cs = putChange(
-        change(User.new({ email: "a@b.c" })),
+      const cs = change(User.new({ email: "a@b.c" })).putChange(
         "age",
         "old" as unknown as number,
       );
@@ -349,12 +336,12 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     test("optimisticLock detects concurrent updates", async () => {
       const user = await insertUser();
       const first = await Repo.updateOrThrow(
-        optimisticLock(change(user, { name: "one" }), "lock_version"),
+        change(user, { name: "one" }).optimisticLock("lock_version"),
       );
       assert.equal(first.lock_version, 2);
       await assert.rejects(
         Repo.update(
-          optimisticLock(change(user, { name: "two" }), "lock_version"),
+          change(user, { name: "two" }).optimisticLock("lock_version"),
         ),
         StaleEntryError,
       );
@@ -384,10 +371,9 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     test("unique violations become errors when declared", async () => {
       await insertUser();
       const result = await Repo.insert(
-        uniqueConstraint(
-          userChangeset(User.new(), { email: "ann@example.com" }),
-          "email",
-        ),
+        userChangeset(User.new(), {
+          email: "ann@example.com",
+        }).uniqueConstraint("email"),
       );
       assert.ok(!result.ok);
       assert.equal(result.changeset.valid, false);
@@ -409,8 +395,10 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         Repo.insert(userChangeset(User.new(), { email: "ann@example.com" })),
         (e: unknown) =>
           e instanceof ConstraintError &&
+          e.action === "insert" &&
           e.type === "unique" &&
           e.constraint === "repo_users_email_index" &&
+          e.changeset?.changes.email === "ann@example.com" &&
           e.message.includes("The changeset has not defined any constraint."),
       );
     });
@@ -418,7 +406,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     test("check constraints, matched by suffix, on update", async () => {
       const user = await insertUser();
       const result = await Repo.update(
-        checkConstraint(change(user, { age: -1 }), "age", {
+        change(user, { age: -1 }).checkConstraint("age", {
           name: "be_positive",
           match: "suffix",
         }),
@@ -432,8 +420,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
 
     test("foreign key constraints, with the conventional name", async () => {
       const result = await Repo.insert(
-        foreignKeyConstraint(
-          change(Post.new({ title: "Hi", user_id: 42 })),
+        change(Post.new({ title: "Hi", user_id: 42 })).foreignKeyConstraint(
           "user_id",
         ),
       );
@@ -453,14 +440,12 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     test("rolls back prepare functions' writes", async () => {
       await insertUser();
       const result = await Repo.insert(
-        pipe(
-          userChangeset(User.new(), { email: "ann@example.com" }),
-          uniqueConstraint("email"),
-          prepareChanges(async (cs) => {
+        userChangeset(User.new(), { email: "ann@example.com" })
+          .uniqueConstraint("email")
+          .prepareChanges(async (cs) => {
             await cs.repo?.insert(User.new({ email: "side@effect.com" }));
             return cs;
           }),
-        ),
       );
       assert.ok(!result.ok);
       assert.equal(
@@ -475,7 +460,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       const user = await insertUser();
       queries = [];
       const updated = await Repo.updateOrThrow(
-        prepareChanges(change(user, { name: "Ann" }), async (cs) => {
+        change(user, { name: "Ann" }).prepareChanges(async (cs) => {
           const tx = cs.repo as Repo;
           assert.notEqual(tx, Repo);
           assert.ok(tx.inTransaction);
@@ -483,7 +468,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
           const { rows } = await tx.query(
             sql`SELECT count(*)::int AS n FROM repo_users`,
           );
-          return putChange(cs, "age", rows[0]?.n as number);
+          return cs.putChange("age", rows[0]?.n as number);
         }),
       );
       assert.equal(updated.age, 1);
@@ -493,9 +478,9 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     test("rolls back when the write fails", async () => {
       const user = await insertUser();
       const result = await Repo.update(
-        prepareChanges(change(user, { name: "Ann" }), async (cs) => {
+        change(user, { name: "Ann" }).prepareChanges(async (cs) => {
           await cs.repo?.insert(User.new({ email: "side@effect.com" }));
-          return addError(cs, "name", "is taken");
+          return cs.addError("name", "is taken");
         }),
       );
       assert.ok(!result.ok);
@@ -614,7 +599,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       );
     });
 
-    test("ekto sql, Kysely sql, Queryables and CompiledQueries all run", async () => {
+    test("ekto sql, Kysely sql, compiled SQL and CompiledQueries all run", async () => {
       await insertUser();
       const email = "ann@example.com";
       const queries = [
@@ -667,7 +652,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       type _rows = Expect<Equal<typeof result.rows, { email: string }[]>>;
       assert.deepEqual(result, {
         rows: [{ email: "ann@example.com" }, { email: "bob@example.com" }],
-        rowCount: 2,
+        count: 2,
       });
     });
 
@@ -701,7 +686,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       type _updated = Expect<
         Equal<typeof updated.rows, { id: string; name: string | null }[]>
       >;
-      assert.equal(updated.rowCount, 2);
+      assert.equal(updated.count, 2);
       assert.deepEqual(
         updated.rows.map((r) => r.name),
         ["adult", "adult"],
@@ -711,12 +696,12 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         Repo.kysely.deleteFrom("repo_users").where("age", "<", 30),
       );
       type _deleted = Expect<Equal<typeof deleted.rows, never[]>>;
-      assert.deepEqual(deleted, { rowCount: 1, rows: [] });
+      assert.deepEqual(deleted, { count: 1, rows: [] });
 
       const none = await Repo.exec(
         sql`DELETE FROM repo_users WHERE id = ${99}`,
       );
-      assert.equal(none.rowCount, 0);
+      assert.equal(none.count, 0);
     });
 
     test("exec throws constraint violations as ConstraintError", async () => {
@@ -725,8 +710,10 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         Repo.exec(Repo.kysely.updateTable("repo_users").set({ age: -1 })),
         (error: unknown) =>
           error instanceof ConstraintError &&
+          error.action === "update" &&
           error.type === "check" &&
           error.constraint === "age_must_be_positive" &&
+          error.changeset === null &&
           /attempting to update record/.test(error.message) &&
           /bypassed changesets/.test(error.message),
       );
@@ -740,13 +727,12 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       await insertUser();
       await assert.rejects(
         Repo.updateOrThrow(
-          prepareChanges(
-            change(await Repo.getOrThrow(User, 1), { name: "x" }),
+          change(await Repo.getOrThrow(User, 1), { name: "x" }).prepareChanges(
             async (cs) => {
               const tx = cs.repo as Repo;
               await tx.exec(sql`DELETE FROM repo_users`);
               assert.equal((await tx.all(User)).length, 0);
-              return addError(cs, "name", "rolled back");
+              return cs.addError("name", "rolled back");
             },
           ),
         ),
@@ -936,7 +922,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         Repo.insertAll(Post, [{ title: "a", user_id: 99 }]),
         (error: unknown) =>
           error instanceof ConstraintError &&
-          error.type === "foreign_key" &&
+          error.type === "foreignKey" &&
           /attempting to insert/.test(error.message),
       );
     });
@@ -1144,14 +1130,14 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
           userChangeset(User.new(), { email: "ann@example.com" }),
         );
         const result = await tx.update(
-          prepareChanges(change(user, { name: "x" }), async (cs) => {
+          change(user, { name: "x" }).prepareChanges(async (cs) => {
             const inner = cs.repo as Repo;
             assert.notEqual(inner, tx);
             assert.ok(inner.inTransaction);
             await inner.insertOrThrow(
               userChangeset(User.new(), { email: "bob@example.com" }),
             );
-            return addError(cs, "name", "is bad");
+            return cs.addError("name", "is bad");
           }),
         );
         assert.ok(!result.ok);
@@ -1262,7 +1248,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       const result = await Repo.transact(
         Multi.new()
           .insert("user", ann())
-          .insert("dup", pipe(ann(), uniqueConstraint("email")))
+          .insert("dup", ann().uniqueConstraint("email"))
           .put("never", 1),
       );
       assert.ok(!result.ok);
@@ -1359,8 +1345,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
   test("kysely follows the current transaction", async () => {
     await insertUser();
     await Repo.updateOrThrow(
-      prepareChanges(
-        change(await Repo.getOrThrow(User, 1), { name: "x" }),
+      change(await Repo.getOrThrow(User, 1), { name: "x" }).prepareChanges(
         async (cs) => {
           assert.ok((cs.repo as Repo).kysely.isTransaction);
           assert.ok(!Repo.kysely.isTransaction);

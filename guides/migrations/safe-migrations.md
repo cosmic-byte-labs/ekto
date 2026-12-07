@@ -213,7 +213,7 @@ export default migration({
 export default migration({
   change(m) {
     m.alter(table("comments"), (t) => {
-      t.add("some_timestamp", "utc_datetime", {
+      t.add("some_timestamp", "utcDatetime", {
         default: fragment("now()"),
       });
       // A volatile value
@@ -781,11 +781,12 @@ First deployment (application code):
 ```diff
  // Stop writing the old value, handle both when reading
  export function changeset(post: Post, attrs: unknown) {
-   return pipe(
-     cast(post, attrs, ["status"]),
--    validateInclusion("status", ["draft", "obsolete", "published", "archived"]),
-+    validateInclusion("status", ["draft", "published", "archived"]),
-   );
+   return cast(post, attrs, ["status"]).validateInclusion("status", [
+     "draft",
+-    "obsolete",
+     "published",
+     "archived",
+   ]);
  }
 
  // Handle old value when reading

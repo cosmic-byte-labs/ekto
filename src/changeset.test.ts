@@ -3,46 +3,14 @@ import { describe, test } from "node:test";
 import { inspect } from "node:util";
 import {
   type AnyChangeset,
-  addError,
-  applyAction,
-  applyActionOrThrow,
-  applyChanges,
   Changeset,
   cast,
   change,
-  changed,
-  checkConstraint,
-  deleteChange,
-  exclusionConstraint,
-  fetchField,
-  fieldMissing,
-  forceChange,
-  foreignKeyConstraint,
-  getChange,
-  getField,
   InvalidChangesetError,
-  optimisticLock,
-  pipe,
-  prepareChanges,
-  putChange,
   type StandardSchemaV1,
   schemaless,
-  traverseErrors,
-  uniqueConstraint,
-  updateChange,
-  validateAcceptance,
-  validateChange,
-  validateConfirmation,
-  validateExclusion,
-  validateFormat,
-  validateInclusion,
-  validateLength,
-  validateNumber,
-  validateRequired,
-  validateSubset,
-  validateWith,
 } from "./changeset.ts";
-import { getMeta, type Infer, load, schema, t } from "./schema.ts";
+import { getMeta, type Infer, load, type New, schema, t } from "./schema.ts";
 import * as types from "./type.ts";
 import type { Equal, Expect } from "./type-test.test-helper.ts";
 
@@ -153,6 +121,17 @@ describe("cast", () => {
     assert.equal(second.errors.length, 1);
   });
 
+  test("the cast method casts onto the changeset, as the function does", () => {
+    const first = cast(User.new(), { age: "x" }, ["age"]);
+    const second = first.cast({ email: "a@b.c", name: "" }, ["email", "name"], {
+      emptyValues: [],
+    });
+    assert.deepEqual(second.params, { age: "x", email: "a@b.c", name: "" });
+    assert.deepEqual(second.changes, { email: "a@b.c", name: "" });
+    assert.equal(second.errors.length, 1);
+    assert.deepEqual(first.changes, {});
+  });
+
   test("changesets are immutable", () => {
     const cs = cast(User.new(), { email: "a@b.c" }, ["email"]);
     assert.throws(() => {
@@ -168,77 +147,80 @@ describe("change and friends", () => {
     assert.deepEqual(cs.changes, { name: "Bo" });
   });
 
+  test("the change method puts changes onto the changeset", () => {
+    const cs = change(loaded(), { name: "Bo" }).change({
+      age: 31,
+      name: "Ann",
+    });
+    assert.deepEqual(cs.changes, { age: 31 });
+    assert.deepEqual(cs.change().changes, { age: 31 });
+  });
+
   test("putChange removes a change back to the original value", () => {
-    const cs = pipe(
-      change(loaded()),
-      putChange("name", "Bo"),
-      putChange("name", "Ann"),
-    );
+    const cs = change(loaded())
+      .putChange("name", "Bo")
+      .putChange("name", "Ann");
     assert.deepEqual(cs.changes, {});
   });
 
   test("forceChange, deleteChange and updateChange", () => {
-    const cs = forceChange(change(loaded()), "age", 30);
+    const cs = change(loaded()).forceChange("age", 30);
     assert.deepEqual(cs.changes, { age: 30 });
-    assert.deepEqual(deleteChange(cs, "age").changes, {});
-    const upper = updateChange(
-      change(loaded(), { name: "bo" }),
+    assert.deepEqual(cs.deleteChange("age").changes, {});
+    const upper = change(loaded(), { name: "bo" }).updateChange(
       "name",
       (v) => v?.toUpperCase() ?? null,
     );
     assert.deepEqual(upper.changes, { name: "BO" });
     assert.deepEqual(
-      updateChange(change(loaded()), "name", () => "x").changes,
+      change(loaded()).updateChange("name", () => "x").changes,
       {},
     );
   });
 
   test("getters read changes before data", () => {
     const cs = change(loaded(), { name: "Bo" });
-    assert.equal(getField(cs, "name"), "Bo");
-    assert.equal(getField(cs, "email"), "a@b.c");
-    assert.equal(getChange(cs, "name"), "Bo");
-    assert.equal(getChange(cs, "email"), undefined);
-    assert.deepEqual(fetchField(cs, "name"), { from: "changes", value: "Bo" });
-    assert.deepEqual(fetchField(cs, "email"), { from: "data", value: "a@b.c" });
-    assert.throws(() => getField(cs, "nope" as never), /unknown field/);
+    assert.equal(cs.getField("name"), "Bo");
+    assert.equal(cs.getField("email"), "a@b.c");
+    assert.equal(cs.getChange("name"), "Bo");
+    assert.equal(cs.getChange("email"), undefined);
+    assert.deepEqual(cs.fetchField("name"), { from: "changes", value: "Bo" });
+    assert.deepEqual(cs.fetchField("email"), { from: "data", value: "a@b.c" });
+    assert.throws(() => cs.getField("nope" as never), /unknown field/);
   });
 
   test("changed checks to and from", () => {
     const cs = change(loaded(), { name: "Bo" });
-    assert.ok(changed(cs, "name"));
-    assert.ok(changed(cs, "name", { to: "Bo", from: "Ann" }));
-    assert.ok(!changed(cs, "name", { to: "Cy" }));
-    assert.ok(!changed(cs, "email"));
+    assert.ok(cs.changed("name"));
+    assert.ok(cs.changed("name", { to: "Bo", from: "Ann" }));
+    assert.ok(!cs.changed("name", { to: "Cy" }));
+    assert.ok(!cs.changed("email"));
   });
 
   test("fieldMissing counts null and empty values", () => {
     const cs = change(User.new(), { name: "" });
-    assert.ok(fieldMissing(cs, "email"));
-    assert.ok(fieldMissing(cs, "name"));
-    assert.ok(!fieldMissing(cs, "role"));
+    assert.ok(cs.fieldMissing("email"));
+    assert.ok(cs.fieldMissing("name"));
+    assert.ok(!cs.fieldMissing("role"));
   });
 });
 
 describe("applying", () => {
   test("applyChanges keeps the record's metadata", () => {
-    const user = applyChanges(change(loaded(), { name: "Bo" }));
+    const user = change(loaded(), { name: "Bo" }).applyChanges();
     assert.equal(user.name, "Bo");
     assert.equal(getMeta(user)?.state, "loaded");
     assert.ok(!inspect(user).includes("'h'"));
   });
 
   test("applyAction returns the data when valid, else the changeset with the action", () => {
-    const ok = applyAction(change(loaded(), { name: "Bo" }), "update");
+    const ok = change(loaded(), { name: "Bo" }).applyAction("update");
     assert.ok(ok.ok && ok.value.name === "Bo");
-    const bad = applyAction(
-      addError(change(loaded()), "name", "bad"),
-      "insert",
-    );
+    const bad = change(loaded()).addError("name", "bad").applyAction("insert");
     assert.ok(!bad.ok && bad.changeset.action === "insert");
     assert.throws(
       () =>
-        applyActionOrThrow(addError(change(loaded()), "name", "bad"), "insert"),
+        change(loaded()).addError("name", "bad").applyActionOrThrow("insert"),
       (err: unknown) =>
         err instanceof InvalidChangesetError &&
         err.action === "insert" &&
@@ -249,11 +231,9 @@ describe("applying", () => {
 
 describe("errors", () => {
   test("addError prepends and invalidates", () => {
-    const cs = pipe(
-      change(loaded()),
-      addError("name", "a"),
-      addError("email", "b", { x: 1 }),
-    );
+    const cs = change(loaded())
+      .addError("name", "a")
+      .addError("email", "b", { x: 1 });
     assert.equal(cs.valid, false);
     assert.deepEqual(errorsOf(cs), [
       ["email", "b", { x: 1 }],
@@ -262,18 +242,16 @@ describe("errors", () => {
   });
 
   test("traverseErrors groups and interpolates, newest first per field", () => {
-    const cs = pipe(
-      change(loaded()),
-      addError("name", "first"),
-      addError("name", "at least %{count}", { count: 3 }),
-      addError("email", "%{missing} stays"),
-    );
-    assert.deepEqual(traverseErrors(cs), {
+    const cs = change(loaded())
+      .addError("name", "first")
+      .addError("name", "at least %{count}", { count: 3 })
+      .addError("email", "%{missing} stays");
+    assert.deepEqual(cs.traverseErrors(), {
       name: ["at least 3", "first"],
       email: ["%{missing} stays"],
     });
     assert.deepEqual(
-      traverseErrors(cs, (e) => e.message.length),
+      cs.traverseErrors((e) => e.message.length),
       { name: [17, 5], email: [16] },
     );
   });
@@ -286,11 +264,10 @@ describe("validateChange", () => {
       calls++;
       return value === "bad" ? [[field, "is bad", { why: 1 }] as const] : [];
     };
-    validateChange(change(loaded()), "name", validator);
-    validateChange(change(loaded(), { name: null }), "name", validator);
+    change(loaded()).validateChange("name", validator);
+    change(loaded(), { name: null }).validateChange("name", validator);
     assert.equal(calls, 0);
-    const cs = validateChange(
-      change(loaded(), { name: "bad" }),
+    const cs = change(loaded(), { name: "bad" }).validateChange(
       "name",
       validator,
     );
@@ -300,7 +277,7 @@ describe("validateChange", () => {
 
 describe("validateRequired", () => {
   test("adds errors in field order and drops the failed changes", () => {
-    const cs = validateRequired(change(User.new(), { name: "" }), [
+    const cs = change(User.new(), { name: "" }).validateRequired([
       "email",
       "name",
       "role",
@@ -314,9 +291,9 @@ describe("validateRequired", () => {
   });
 
   test("skips fields that already have errors and takes a message", () => {
-    const cs = pipe(
-      cast(User.new(), { age: "x" }, ["age"]),
-      validateRequired(["age", "email"], { message: "required!" }),
+    const cs = cast(User.new(), { age: "x" }, ["age"]).validateRequired(
+      ["age", "email"],
+      { message: "required!" },
     );
     assert.deepEqual(
       cs.errors.map((e) => [e.field, e.message]),
@@ -328,7 +305,7 @@ describe("validateRequired", () => {
   });
 
   test("passes for values in the data", () => {
-    assert.ok(validateRequired(change(loaded()), "email").valid);
+    assert.ok(change(loaded()).validateRequired("email").valid);
   });
 });
 
@@ -336,19 +313,17 @@ describe("validateFormat", () => {
   test("matches strings, global regexps included", () => {
     const re = /@/g;
     const cs = change(User.new(), { email: "a@b" });
-    assert.ok(validateFormat(cs, "email", re).valid);
-    assert.ok(validateFormat(cs, "email", re).valid);
+    assert.ok(cs.validateFormat("email", re).valid);
+    assert.ok(cs.validateFormat("email", re).valid);
     assert.deepEqual(
-      errorsOf(
-        validateFormat(change(User.new(), { email: "ab" }), "email", re),
-      ),
+      errorsOf(change(User.new(), { email: "ab" }).validateFormat("email", re)),
       [["email", "has invalid format", { validation: "format" }]],
     );
   });
 
   test("throws for non-strings", () => {
     assert.throws(
-      () => validateFormat(change(User.new(), { age: 1 }), "age", /1/),
+      () => change(User.new(), { age: 1 }).validateFormat("age", /1/),
       TypeError,
     );
   });
@@ -356,22 +331,20 @@ describe("validateFormat", () => {
 
 describe("inclusion, exclusion and subset", () => {
   test("validateInclusion", () => {
-    const cs = validateInclusion(change(User.new(), { age: 5 }), "age", [1, 2]);
+    const cs = change(User.new(), { age: 5 }).validateInclusion("age", [1, 2]);
     assert.deepEqual(errorsOf(cs), [
       ["age", "is invalid", { validation: "inclusion", enum: [1, 2] }],
     ]);
     assert.ok(
-      validateInclusion(change(User.new(), { score: "1.0" }), "score", ["1"])
+      change(User.new(), { score: "1.0" }).validateInclusion("score", ["1"])
         .valid,
     );
   });
 
   test("validateExclusion", () => {
-    const cs = validateExclusion(
-      change(User.new(), { name: "admin" }),
-      "name",
-      ["admin"],
-    );
+    const cs = change(User.new(), { name: "admin" }).validateExclusion("name", [
+      "admin",
+    ]);
     assert.deepEqual(errorsOf(cs), [
       ["name", "is reserved", { validation: "exclusion", enum: ["admin"] }],
     ]);
@@ -379,12 +352,12 @@ describe("inclusion, exclusion and subset", () => {
 
   test("validateSubset", () => {
     const cs = change(User.new(), { tags: ["a", "c"] });
-    assert.ok(validateSubset(cs, "tags", ["a", "b", "c"]).valid);
-    assert.deepEqual(errorsOf(validateSubset(cs, "tags", ["a"])), [
+    assert.ok(cs.validateSubset("tags", ["a", "b", "c"]).valid);
+    assert.deepEqual(errorsOf(cs.validateSubset("tags", ["a"])), [
       ["tags", "has an invalid entry", { validation: "subset", enum: ["a"] }],
     ]);
     assert.throws(
-      () => validateSubset(cs, "name", ["a"] as never),
+      () => cs.validateSubset("name", ["a"] as never),
       /array field/,
     );
   });
@@ -394,9 +367,9 @@ describe("validateLength", () => {
   const withName = (name: string) => change(User.new(), { name });
 
   test("counts code points by default", () => {
-    assert.ok(validateLength(withName("😀😀"), "name", { is: 2 }).valid);
+    assert.ok(withName("😀😀").validateLength("name", { is: 2 }).valid);
     assert.deepEqual(
-      errorsOf(validateLength(withName("ab"), "name", { min: 3 })),
+      errorsOf(withName("ab").validateLength("name", { min: 3 })),
       [
         [
           "name",
@@ -408,7 +381,7 @@ describe("validateLength", () => {
   });
 
   test("reports only the first failing check", () => {
-    const cs = validateLength(withName("abcd"), "name", { is: 2, max: 3 });
+    const cs = withName("abcd").validateLength("name", { is: 2, max: 3 });
     assert.equal(cs.errors.length, 1);
     assert.equal(cs.errors[0]?.meta.kind, "is");
   });
@@ -416,10 +389,10 @@ describe("validateLength", () => {
   test("counts graphemes or bytes when asked", () => {
     const family = "👨‍👩‍👧";
     assert.ok(
-      validateLength(withName(family), "name", { is: 1, count: "graphemes" })
+      withName(family).validateLength("name", { is: 1, count: "graphemes" })
         .valid,
     );
-    const bytes = validateLength(withName("é"), "name", {
+    const bytes = withName("é").validateLength("name", {
       max: 1,
       count: "bytes",
     });
@@ -430,7 +403,7 @@ describe("validateLength", () => {
   });
 
   test("counts items in arrays", () => {
-    const cs = validateLength(change(User.new(), { tags: ["a"] }), "tags", {
+    const cs = change(User.new(), { tags: ["a"] }).validateLength("tags", {
       min: 2,
     });
     assert.equal(
@@ -443,7 +416,7 @@ describe("validateLength", () => {
 
 describe("validateNumber", () => {
   test("checks bounds and reports the first failure", () => {
-    const cs = validateNumber(change(User.new(), { age: 5 }), "age", {
+    const cs = change(User.new(), { age: 5 }).validateNumber("age", {
       greaterThan: 1,
       lessThan: 3,
       equalTo: 4,
@@ -456,28 +429,28 @@ describe("validateNumber", () => {
       ],
     ]);
     assert.ok(
-      validateNumber(change(User.new(), { age: 5 }), "age", { notEqualTo: 4 })
+      change(User.new(), { age: 5 }).validateNumber("age", { notEqualTo: 4 })
         .valid,
     );
   });
 
   test("compares decimals exactly", () => {
     const cs = change(User.new(), { score: "0.30000000000000000001" });
-    assert.ok(validateNumber(cs, "score", { greaterThan: "0.3" }).valid);
-    assert.ok(!validateNumber(cs, "score", { lessThanOrEqualTo: 0.3 }).valid);
+    assert.ok(cs.validateNumber("score", { greaterThan: "0.3" }).valid);
+    assert.ok(!cs.validateNumber("score", { lessThanOrEqualTo: 0.3 }).valid);
   });
 
   test("throws on unknown options and non-numbers", () => {
     assert.throws(
       () =>
-        validateNumber(change(User.new(), { age: 5 }), "age", {
+        change(User.new(), { age: 5 }).validateNumber("age", {
           less_than: 1,
         } as never),
       /unknown option less_than/,
     );
     assert.throws(
       () =>
-        validateNumber(change(User.new(), { name: "x" }), "name", {
+        change(User.new(), { name: "x" }).validateNumber("name", {
           lessThan: 1,
         }),
       TypeError,
@@ -488,8 +461,7 @@ describe("validateNumber", () => {
 describe("validateConfirmation and validateAcceptance", () => {
   test("confirmation errors go on the confirmation field", () => {
     const params = { password: "secret1", password_confirmation: "secret2" };
-    const cs = validateConfirmation(
-      cast(User.new(), params, ["password"]),
+    const cs = cast(User.new(), params, ["password"]).validateConfirmation(
       "password",
     );
     assert.deepEqual(errorsOf(cs), [
@@ -499,28 +471,26 @@ describe("validateConfirmation and validateAcceptance", () => {
         { validation: "confirmation" },
       ],
     ]);
-    const missing = validateConfirmation(
-      cast(User.new(), { password: "x" }, ["password"]),
+    const missing = cast(User.new(), { password: "x" }, [
       "password",
-      {
-        required: true,
-      },
-    );
+    ]).validateConfirmation("password", {
+      required: true,
+    });
     assert.deepEqual(errorsOf(missing), [
       ["password_confirmation", "can't be blank", { validation: "required" }],
     ]);
-    assert.ok(validateConfirmation(change(User.new()), "password").valid);
+    assert.ok(change(User.new()).validateConfirmation("password").valid);
   });
 
   test("acceptance casts the param to true", () => {
     const accept = (terms: unknown) =>
-      validateAcceptance(cast(User.new(), { terms }, ["terms"]), "terms");
+      cast(User.new(), { terms }, ["terms"]).validateAcceptance("terms");
     assert.ok(accept("true").valid);
     assert.deepEqual(errorsOf(accept("false")), [
       ["terms", "must be accepted", { validation: "acceptance" }],
     ]);
-    assert.ok(!validateAcceptance(cast(User.new(), {}, []), "terms").valid);
-    assert.ok(validateAcceptance(change(User.new()), "terms").valid);
+    assert.ok(!cast(User.new(), {}, []).validateAcceptance("terms").valid);
+    assert.ok(change(User.new()).validateAcceptance("terms").valid);
   });
 });
 
@@ -537,8 +507,7 @@ describe("validateWith", () => {
   });
 
   test("turns issues into errors", () => {
-    const cs = validateWith(
-      change(User.new(), { name: "a" }),
+    const cs = change(User.new(), { name: "a" }).validateWith(
       "name",
       minLength(2),
     );
@@ -550,7 +519,7 @@ describe("validateWith", () => {
       ],
     ]);
     assert.ok(
-      validateWith(change(User.new(), { name: "ab" }), "name", minLength(2))
+      change(User.new(), { name: "ab" }).validateWith("name", minLength(2))
         .valid,
     );
   });
@@ -564,8 +533,7 @@ describe("validateWith", () => {
       },
     };
     assert.throws(
-      () =>
-        validateWith(change(User.new(), { name: "a" }), "name", asyncSchema),
+      () => change(User.new(), { name: "a" }).validateWith("name", asyncSchema),
       /synchronous/,
     );
   });
@@ -573,13 +541,11 @@ describe("validateWith", () => {
 
 describe("constraints", () => {
   test("use Ecto's default names", () => {
-    const cs = pipe(
-      change(User.new()),
-      uniqueConstraint(["email", "name"]),
-      foreignKeyConstraint("id"),
-      exclusionConstraint("age"),
-      checkConstraint("age", { name: "age_positive" }),
-    );
+    const cs = change(User.new())
+      .uniqueConstraint(["email", "name"])
+      .foreignKeyConstraint("id")
+      .exclusionConstraint("age")
+      .checkConstraint("age", { name: "age_positive" });
     assert.deepEqual(
       cs.constraints.map((c) => [
         c.type,
@@ -597,7 +563,7 @@ describe("constraints", () => {
           "violates an exclusion constraint",
           "exclusion",
         ],
-        ["foreign_key", "users_id_fkey", "id", "does not exist", "foreign"],
+        ["foreignKey", "users_id_fkey", "id", "does not exist", "foreign"],
         [
           "unique",
           "users_email_name_index",
@@ -610,7 +576,7 @@ describe("constraints", () => {
   });
 
   test("take names, matches, error keys and messages", () => {
-    const cs = uniqueConstraint(change(User.new()), "email", {
+    const cs = change(User.new()).uniqueConstraint("email", {
       name: "email_idx",
       match: "suffix",
       errorKey: "name",
@@ -629,18 +595,18 @@ describe("constraints", () => {
   test("reject RegExp names with non-exact matches, and need a source", () => {
     assert.throws(
       () =>
-        uniqueConstraint(change(User.new()), "email", {
+        change(User.new()).uniqueConstraint("email", {
           name: /x/,
           match: "prefix",
         }),
       /RegExp/,
     );
     assert.throws(
-      () => checkConstraint(change(User.new()), "age", {} as never),
+      () => change(User.new()).checkConstraint("age", {} as never),
       /name/,
     );
     assert.throws(
-      () => uniqueConstraint(schemaless({ a: types.string }), "a"),
+      () => schemaless({ a: types.string }).uniqueConstraint("a"),
       /source/,
     );
   });
@@ -655,7 +621,7 @@ describe("optimisticLock and prepareChanges", () => {
   };
 
   test("filters on the current version and increments it when prepared", async () => {
-    const cs = optimisticLock(loaded(), "lock_version");
+    const cs = change(loaded()).optimisticLock("lock_version");
     assert.deepEqual(cs.filters, { lock_version: 1 });
     assert.deepEqual(cs.changes, {});
     const prepared = await runPrepare(cs);
@@ -666,18 +632,13 @@ describe("optimisticLock and prepareChanges", () => {
     const at = (v: number) => change(loaded(), { lock_version: v });
     const run = async (cs: AnyChangeset) => (await runPrepare(cs)).changes;
     assert.deepEqual(
-      await run(optimisticLock(at(2_147_483_647), "lock_version")),
+      await run(at(2_147_483_647).optimisticLock("lock_version")),
       {
         lock_version: 1,
       },
     );
     assert.deepEqual(
-      await run(
-        pipe(
-          at(5),
-          optimisticLock("lock_version", (v) => v + 10),
-        ),
-      ),
+      await run(at(5).optimisticLock("lock_version", (v) => v + 10)),
       {
         lock_version: 15,
       },
@@ -685,11 +646,9 @@ describe("optimisticLock and prepareChanges", () => {
   });
 
   test("prepareChanges runs functions in order, awaiting async ones", async () => {
-    const cs = pipe(
-      change(loaded()),
-      prepareChanges(async (c) => putChange(c, "name", "one")),
-      prepareChanges((c) => putChange(c, "name", `${c.changes.name}-two`)),
-    );
+    const cs = change(loaded())
+      .prepareChanges(async (c) => c.putChange("name", "one"))
+      .prepareChanges((c) => c.putChange("name", `${c.changes.name}-two`));
     assert.deepEqual((await runPrepare(cs)).changes, {
       name: "one-two",
     });
@@ -705,29 +664,84 @@ describe("schemaless", () => {
     type _data = Expect<
       Equal<(typeof search)["data"], { q: string | null; page: number | null }>
     >;
-    const cs = pipe(
-      cast(search, { q: "", page: "3" }, ["q", "page"]),
-      validateRequired("q"),
-    );
+    const cs = search
+      .cast({ q: "", page: "3" }, ["q", "page"])
+      .validateRequired("q");
     assert.deepEqual(cs.changes, { page: 3 });
-    assert.deepEqual(traverseErrors(cs), { q: ["can't be blank"] });
+    assert.deepEqual(cs.traverseErrors(), { q: ["can't be blank"] });
+  });
+});
+
+describe("pipe", () => {
+  // A step of one's own: any function from a changeset to a changeset.
+  function requireContact<D extends { email: unknown; name: unknown }>(
+    cs: Changeset<D>,
+  ): Changeset<D> {
+    if (!cs.fieldMissing("email") || !cs.fieldMissing("name")) return cs;
+    return cs.addError("email", "or name is required");
+  }
+  // A step with options is a function that returns the step.
+  const maxWords =
+    <D extends object>(field: keyof D & string, max: number) =>
+    (cs: Changeset<D>): Changeset<D> =>
+      cs.validateChange(field, (name, value) =>
+        String(value).split(/\s+/).length > max
+          ? [[name, "should have at most %{count} word(s)", { count: max }]]
+          : [],
+      );
+
+  test("runs a step of one's own in the chain", () => {
+    const cs = cast(User.new(), { name: "" }, ["email", "name"])
+      .validateLength("name", { max: 10 })
+      .pipe(requireContact)
+      .uniqueConstraint("email");
+    type _cs = Expect<Equal<typeof cs, Changeset<New<typeof User>>>>;
+    assert.deepEqual(cs.traverseErrors(), { email: ["or name is required"] });
+    assert.equal(cs.constraints.length, 1);
+    assert.ok(change(loaded()).pipe(requireContact).valid);
+  });
+
+  test("runs a step that takes options", () => {
+    const cs = change(User.new(), { name: "one two three" }).pipe(
+      maxWords("name", 2),
+    );
+    assert.deepEqual(cs.traverseErrors(), {
+      name: ["should have at most 2 word(s)"],
+    });
+  });
+
+  test("returns what the function returns", () => {
+    const cs = change(loaded(), { name: "Bo" });
+    assert.equal(
+      cs.pipe((c) => c),
+      cs,
+    );
+    const name = cs.pipe((c) => c.getField("name"));
+    type _name = Expect<Equal<typeof name, string | null>>;
+    assert.equal(name, "Bo");
   });
 });
 
 describe("typing", () => {
-  test("pipe steps are checked against the data", () => {
+  test("methods are checked against the data", () => {
     type U = Infer<typeof User>;
-    const cs = pipe(
-      change(loaded()),
-      validateRequired(["email"]),
-      validateLength("name", { min: 1 }),
-    );
+    const cs = change(loaded())
+      .validateRequired(["email"])
+      .validateLength("name", { min: 1 });
     type _cs = Expect<Equal<typeof cs, Changeset<U>>>;
+    const age = cs.getField("age");
+    type _age = Expect<Equal<typeof age, U["age"]>>;
     const _unchecked = () => {
       // @ts-expect-error: not a field of User
-      pipe(change(loaded()), validateRequired(["nope"]));
+      cs.validateRequired(["nope"]);
       // @ts-expect-error: not a field of User
-      validateRequired(change(loaded()), ["nope"]);
+      cs.getField("nope");
+      // @ts-expect-error: not the type of the field
+      cs.putChange("email", 1);
+      // @ts-expect-error: not the type of the field
+      cs.validateInclusion("age", ["1"]);
+      // @ts-expect-error: a step for another record
+      cs.pipe((other: Changeset<{ title: string }>) => other);
     };
     assert.ok(true);
   });

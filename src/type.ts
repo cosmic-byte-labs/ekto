@@ -30,8 +30,8 @@ export type BaseType =
   | "uuid"
   | "date"
   | "time"
-  | "utc_datetime"
-  | "utc_datetime_msec"
+  | "utcDatetime"
+  | "utcDatetimeMsec"
   | "any";
 
 /** A base type, or an array of one (Ecto's `{:array, type}`). */
@@ -628,16 +628,16 @@ function dumpUtcDatetime(value: unknown): CastResult<unknown> {
   // lose precision.
   if (result.ok && result.value.getTime() % 1000 !== 0) {
     throw new TypeError(
-      ":utc_datetime expects the milliseconds to be 0, got " +
-        `${result.value.toISOString()}; use the utc_datetime_msec type to keep them`,
+      "utcDatetime expects the milliseconds to be 0, got " +
+        `${result.value.toISOString()}; use the utcDatetimeMsec type to keep them`,
     );
   }
   return result;
 }
 
 /** Points in time as `Date`s, truncated to whole seconds (Ecto's `:utc_datetime`). */
-export const utcDatetime: Type<Date, "utc_datetime"> = {
-  type: "utc_datetime",
+export const utcDatetime: Type<Date, "utcDatetime"> = {
+  type: "utcDatetime",
   cast: (value) => castUtcDatetime(value, true),
   load: (value) => {
     const result = sameDatetime(value);
@@ -650,8 +650,8 @@ export const utcDatetime: Type<Date, "utc_datetime"> = {
  * Points in time as `Date`s with millisecond precision, the most a JS `Date`
  * holds (Ecto's `:utc_datetime_usec` has microseconds).
  */
-export const utcDatetimeMsec: Type<Date, "utc_datetime_msec"> = {
-  type: "utc_datetime_msec",
+export const utcDatetimeMsec: Type<Date, "utcDatetimeMsec"> = {
+  type: "utcDatetimeMsec",
   cast: (value) => castUtcDatetime(value, false),
   load: sameDatetime,
   dump: sameDatetime,

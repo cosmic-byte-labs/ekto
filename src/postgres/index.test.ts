@@ -29,11 +29,11 @@ describe("postgres adapter", () => {
 
   test("loads timestamp text as UTC", () => {
     assert.deepEqual(
-      adapter.load("utc_datetime", "2026-01-02 10:30:00"),
+      adapter.load("utcDatetime", "2026-01-02 10:30:00"),
       new Date("2026-01-02T10:30:00Z"),
     );
     assert.deepEqual(
-      adapter.load("utc_datetime_msec", "2026-01-02 10:30:00.123456+02"),
+      adapter.load("utcDatetimeMsec", "2026-01-02 10:30:00.123456+02"),
       new Date("2026-01-02T08:30:00.123Z"),
     );
   });
@@ -47,7 +47,7 @@ describe("postgres adapter", () => {
 
   test("dumps datetimes as UTC text, bytes as Buffers and maps as JSON", () => {
     assert.equal(
-      adapter.dump("utc_datetime", new Date("2026-01-02T10:30:00Z")),
+      adapter.dump("utcDatetime", new Date("2026-01-02T10:30:00Z")),
       "2026-01-02T10:30:00.000Z",
     );
     assert.ok(Buffer.isBuffer(adapter.dump("binary", new Uint8Array([1]))));
@@ -67,7 +67,7 @@ describe("postgres adapter", () => {
       adapter.toConstraints(
         error("23503", { constraint: "posts_user_id_fkey" }),
       ),
-      [{ type: "foreign_key", constraint: "posts_user_id_fkey" }],
+      [{ type: "foreignKey", constraint: "posts_user_id_fkey" }],
     );
     assert.deepEqual(
       adapter.toConstraints(error("23514", { constraint: "positive" })),

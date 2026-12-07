@@ -56,8 +56,8 @@ export type PostgresTypes = {
   readonly uuid: DriverValue<string>;
   readonly date: DriverValue<Date, Date | string>;
   readonly time: DriverValue<string>;
-  readonly utc_datetime: DriverValue<Date, Date | string>;
-  readonly utc_datetime_msec: DriverValue<Date, Date | string>;
+  readonly utcDatetime: DriverValue<Date, Date | string>;
+  readonly utcDatetimeMsec: DriverValue<Date, Date | string>;
   readonly any: DriverValue<unknown>;
   readonly array: "elements";
 };
@@ -132,8 +132,8 @@ function loadValue(type: PrimitiveType, value: unknown): unknown {
     case "time":
       // Ecto's :time has no fractional seconds; `time` columns may.
       return typeof value === "string" ? value.replace(/\.\d+$/, "") : value;
-    case "utc_datetime":
-    case "utc_datetime_msec":
+    case "utcDatetime":
+    case "utcDatetimeMsec":
       return loadTimestamp(value);
     default:
       return value;
@@ -147,8 +147,8 @@ function dumpValue(type: PrimitiveType, value: unknown): unknown {
       : value;
   }
   switch (type) {
-    case "utc_datetime":
-    case "utc_datetime_msec":
+    case "utcDatetime":
+    case "utcDatetimeMsec":
       // An explicit UTC string, so `timestamp` columns store UTC whatever
       // the client's time zone (node-postgres would send local time).
       return value instanceof Date ? value.toISOString() : value;
@@ -167,8 +167,8 @@ function dumpValue(type: PrimitiveType, value: unknown): unknown {
 // SQLSTATE codes of constraint violations (Postgrex's error code names).
 const CONSTRAINT_ERRORS: Readonly<Record<string, ConstraintType>> = {
   "23505": "unique", // unique_violation
-  "23503": "foreign_key", // foreign_key_violation
-  "23001": "foreign_key", // restrict_violation
+  "23503": "foreignKey", // foreign_key_violation
+  "23001": "foreignKey", // restrict_violation
   "23P01": "exclusion", // exclusion_violation
   "23514": "check", // check_violation
 };
@@ -449,5 +449,3 @@ function advisoryLockKey(table: string): number {
     hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
   return hash;
 }
-
-export { postgresDdl };

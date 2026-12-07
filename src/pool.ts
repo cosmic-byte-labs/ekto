@@ -387,7 +387,7 @@ function drop<T>(delay: number, waiter: Waiter<T>): void {
   3. Increasing the poolSize (although this increases resource consumption)
   4. Allowing requests to wait longer by increasing queueTarget and queueInterval
 `,
-      "queue_timeout",
+      "queueTimeout",
     ),
   );
 }

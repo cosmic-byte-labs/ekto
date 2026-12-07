@@ -90,7 +90,7 @@ describe("recording", () => {
     assert.deepEqual(create.columns[3], {
       op: "add",
       name: "inserted_at",
-      type: "utc_datetime",
+      type: "utcDatetime",
       options: { null: false },
     });
   });
@@ -99,7 +99,7 @@ describe("recording", () => {
     const [create] = commands((m) =>
       m.create(table("t"), (t) =>
         t.timestamps({
-          type: "utc_datetime_msec",
+          type: "utcDatetimeMsec",
           insertedAt: "created_at",
           updatedAt: false,
           default: fragment("CURRENT_TIMESTAMP"),
@@ -111,7 +111,7 @@ describe("recording", () => {
       {
         op: "add",
         name: "created_at",
-        type: "utc_datetime_msec",
+        type: "utcDatetimeMsec",
         options: { null: false, default: fragment("CURRENT_TIMESTAMP") },
       },
     ]);

@@ -107,8 +107,8 @@ const ATTR_TYPES: Readonly<Record<string, readonly [string, string]>> = {
   uuid: ["uuid", "uuid"],
   date: ["date", "date"],
   time: ["time", "time"],
-  utc_datetime: ["utcDatetime", "utc_datetime"],
-  utc_datetime_msec: ["utcDatetimeMsec", "utc_datetime_msec"],
+  utcDatetime: ["utcDatetime", "utcDatetime"],
+  utcDatetimeMsec: ["utcDatetimeMsec", "utcDatetimeMsec"],
 };
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -262,20 +262,24 @@ function renderSchema(
     ...(ts ? ["type Changeset"] : []),
     "cast",
     ...(ts ? ["type Infer", "type New"] : []),
-    "pipe",
     "schema",
     "t",
-    ...(unique.length > 0 ? ["uniqueConstraint"] : []),
-    ...(required.length > 0 ? ["validateRequired"] : []),
   ];
+  // The changeset: cast, then one chained step to a line.
   const steps = [
-    `cast(${param}, attrs, ${list(cast)})`,
-    ...(required.length > 0 ? [`validateRequired(${list(required)})`] : []),
+    ...(required.length > 0 ? [`.validateRequired(${list(required)})`] : []),
     ...unique.map(
       ([field, index]) =>
-        `uniqueConstraint(${JSON.stringify(field)}${index === true ? "" : `, { name: ${JSON.stringify(index)} }`})`,
+        `.uniqueConstraint(${JSON.stringify(field)}${index === true ? "" : `, { name: ${JSON.stringify(index)} }`})`,
     ),
   ];
+  const start = `cast(${param}, attrs, ${list(cast)})`;
+  // As a formatter would: a single step stays on the line if it fits.
+  const oneLine = `  return ${start}${steps.join("")};`;
+  const chain =
+    steps.length <= 1 && oneLine.length <= 80
+      ? `${start}${steps.join("")}`
+      : [start, ...steps.map((step) => `\n    ${step}`)].join("");
   const signature = ts
     ? `export type ${short} = Infer<typeof ${short}>;
 
@@ -285,17 +289,13 @@ export function changeset<D extends ${short} | New<typeof ${short}>>(
 ): Changeset<D> {`
     : `
 export function changeset(${param}, attrs) {`;
-  return `import {
-${imports.map((i) => `  ${i},`).join("\n")}
-} from "ekto";
+  return `import { ${imports.join(", ")} } from "ekto";
 
 export const ${short} = schema(${JSON.stringify(table)}, {
 ${fields.map((f) => `  ${f.source},`).join("\n")}
 });
 ${signature}
-  return pipe(
-${steps.map((s) => `    ${s},`).join("\n")}
-  );
+  return ${chain};
 }
 `;
 }
@@ -342,8 +342,8 @@ const FIELDS: Readonly<Record<string, string>> = {
   uuid: "uuid",
   date: "date",
   time: "time",
-  utc_datetime: "utcDatetime",
-  utc_datetime_msec: "utcDatetimeMsec",
+  utcDatetime: "utcDatetime",
+  utcDatetimeMsec: "utcDatetimeMsec",
 };
 
 /** `t.integer()` with options: `t.integer({ nullable: true })`. */
@@ -387,8 +387,8 @@ export function tableSchemaSource(
     inserted !== undefined &&
     updated !== undefined &&
     inserted.type === updated.type &&
-    (inserted.type === "utc_datetime" ||
-      inserted.type === "utc_datetime_msec" ||
+    (inserted.type === "utcDatetime" ||
+      inserted.type === "utcDatetimeMsec" ||
       inserted.dbType.toUpperCase() === "TEXT");
   const fields: ModuleField[] = [];
   for (const c of table.columns) {
@@ -396,7 +396,7 @@ export function tableSchemaSource(
       if (c === inserted)
         fields.push({
           source:
-            c.type === "utc_datetime_msec"
+            c.type === "utcDatetimeMsec"
               ? '...t.timestamps({ type: "utcDatetimeMsec" })'
               : "...t.timestamps()",
         });
@@ -652,6 +652,10 @@ interface ColumnChangeAdd {
   readonly options: ColumnOptions;
 }
 
+/**
+ * The migration `gen.schema` writes with a schema: ekto's (the default), a
+ * Kysely migration, or none.
+ */
 export type MigrationFormat = "ekto" | "kysely" | "none";
 
 export interface GenerateSchemaOptions {

@@ -71,43 +71,31 @@ const registration = {
 ```
 
 These are not a schema of a table, as it is not our intent to persist them anywhere.
-{@link ekto!schemaless | schemaless} builds a changeset over plain data with these types, so we
-can use changesets and validations to process the data:
+{@link ekto!schemaless | schemaless} builds a changeset over plain data with these types, and its
+{@link ekto!Changeset.cast | cast} method casts the params onto it, so we can use changesets and
+validations to process the data:
 
 ```ts
-import {
-  cast,
-  pipe,
-  schemaless,
-  validateFormat,
-  validateLength,
-  validateRequired,
-} from "ekto";
+import { schemaless } from "ekto";
 
 function changeset(params: unknown) {
-  return pipe(
-    cast(schemaless(registration), params, [
-      "first_name",
-      "last_name",
-      "email",
-    ]),
-    validateRequired(["first_name", "last_name", "email"]),
-    validateLength("first_name", { max: 100 }),
-    validateFormat("email", /@/),
-  );
+  return schemaless(registration)
+    .cast(params, ["first_name", "last_name", "email"])
+    .validateRequired(["first_name", "last_name", "email"])
+    .validateLength("first_name", { max: 100 })
+    .validateFormat("email", /@/);
 }
 ```
 
 Now that the registration changes are mapped and validated, we can check if the resulting
-changeset is valid and act accordingly. {@link ekto!applyAction | applyAction} returns the data
-with the changes applied when the changeset is valid, and the changeset with its action set (so
-the UI shows its errors) when it is not:
+changeset is valid and act accordingly.
+{@link ekto!Changeset.applyAction | applyAction} returns the data with the changes applied when
+the changeset is valid, and the changeset with its action set (so the UI shows its errors) when
+it is not:
 
 ```ts
-import { applyAction } from "ekto";
-
 export async function signUp(params: unknown) {
-  const result = applyAction(changeset(params), "insert");
+  const result = changeset(params).applyAction("insert");
   if (!result.ok) return result; // { ok: false, changeset }
 
   const registration = result.value;
@@ -151,19 +139,14 @@ The registration above used `schemaless` with the field builders of a schema (`t
 also takes ekto's types directly, from {@link ekto!types | types}, and the data to start from:
 
 ```ts
-import { cast, pipe, schemaless, types, validateRequired } from "ekto";
+import { schemaless, types } from "ekto";
 
-const search = pipe(
-  cast(
-    schemaless(
-      { query: types.string, page: types.integer },
-      { page: 1 },
-    ),
-    params,
-    ["query", "page"],
-  ),
-  validateRequired(["query"]),
-);
+const search = schemaless(
+  { query: types.string, page: types.integer },
+  { page: 1 },
+)
+  .cast(params, ["query", "page"])
+  .validateRequired(["query"]);
 ```
 
 You can use this technique to validate API endpoints, search forms, and other sources of data.

@@ -38,8 +38,11 @@ import { castValue, loadValue, type PrimitiveType, type Type } from "./type.ts";
 // Fields
 // ---------------------------------------------------------------------------
 
-/** Runtime options of a field (Ecto's `field/3` options). */
-export interface FieldOptions<T> {
+/**
+ * A field's options as the schema holds them: {@link FieldOptions} with every
+ * default filled in.
+ */
+export interface ResolvedFieldOptions<T> {
   /** May be `null` in the database. */
   readonly nullable: boolean;
   /** Not persisted (Ecto's `virtual: true`). */
@@ -62,7 +65,7 @@ export interface FieldOptions<T> {
   readonly readAfterWrites: boolean;
 }
 
-const defaultOptions: FieldOptions<never> = {
+const defaultOptions: ResolvedFieldOptions<never> = {
   nullable: false,
   virtual: false,
   redact: false,
@@ -111,7 +114,7 @@ type IdFlags = SetFlag<DefaultFlags, "generated", true>;
  * The options a field builder takes, after Ecto's `field/3` options:
  * `t.string({ nullable: true })`.
  */
-export interface FieldConfig<T> {
+export interface FieldOptions<T> {
   /** The column may hold `null`, so loaded records may have `null` here. */
   readonly nullable?: boolean;
   /** The value new records start with (Ecto's `default:`). */
@@ -178,21 +181,24 @@ export class Field<
   F extends FieldFlags = DefaultFlags,
 > {
   readonly type: Type<T, P>;
-  readonly options: FieldOptions<T>;
+  readonly options: ResolvedFieldOptions<T>;
   declare readonly __flags?: F;
 
-  constructor(type: Type<T, P>, options: Partial<FieldOptions<T>> = {}) {
+  constructor(
+    type: Type<T, P>,
+    options: Partial<ResolvedFieldOptions<T>> = {},
+  ) {
     this.type = type;
     this.options = Object.freeze({ ...defaultOptions, ...options });
   }
 }
 
 /** A field of `type` with the options of its builder, checked. */
-function field<T, P extends PrimitiveType, O extends FieldConfig<T>>(
+function field<T, P extends PrimitiveType, O extends FieldOptions<T>>(
   type: Type<T, P>,
   config: O | undefined,
 ): Field<T, P, FieldFlagsOf<O>> {
-  const c: FieldConfig<T> = config ?? {};
+  const c: FieldOptions<T> = config ?? {};
   const name = types.formatType(type.type);
   for (const key of Object.keys(c)) {
     if (!configKeys.has(key))
@@ -248,7 +254,7 @@ const configKeys: ReadonlySet<string> = new Set([
  * `t.string({ nullable: true })`.
  */
 export type FieldBuilder<T, P extends PrimitiveType> = <
-  const O extends FieldConfig<T> = Record<never, never>,
+  const O extends FieldOptions<T> = Record<never, never>,
 >(
   options?: O & FieldConflicts<O>,
 ) => Field<T, P, FieldFlagsOf<O>>;
@@ -282,7 +288,7 @@ function truncatedNow(): Date {
 
 /**
  * Field builders, one per built-in type, each taking its options
- * ({@link FieldConfig}): `t.string({ nullable: true })`. `t.custom(type)`
+ * ({@link FieldOptions}): `t.string({ nullable: true })`. `t.custom(type)`
  * wraps a custom `Type`.
  */
 export const t = {
@@ -309,7 +315,7 @@ export const t = {
   array: <
     T,
     P extends PrimitiveType,
-    const O extends FieldConfig<T[]> = Record<never, never>,
+    const O extends FieldOptions<T[]> = Record<never, never>,
   >(
     of: ElementType<T, P>,
     options?: O & FieldConflicts<O>,
@@ -318,7 +324,7 @@ export const t = {
   /** One of `values`: `t.enum(["draft", "published"], { default: "draft" })`. */
   enum: <
     const V extends string,
-    const O extends FieldConfig<V> = Record<never, never>,
+    const O extends FieldOptions<V> = Record<never, never>,
   >(
     values: readonly V[],
     options?: O & FieldConflicts<O>,
@@ -328,7 +334,7 @@ export const t = {
   custom: <
     T,
     P extends PrimitiveType,
-    const O extends FieldConfig<T> = Record<never, never>,
+    const O extends FieldOptions<T> = Record<never, never>,
   >(
     type: Type<T, P>,
     options?: O & FieldConflicts<O>,
@@ -341,7 +347,7 @@ export const t = {
    */
   timestamps: (options: { type?: "utcDatetime" | "utcDatetimeMsec" } = {}) => {
     const msec = options.type === "utcDatetimeMsec";
-    const type: Type<Date, "utc_datetime" | "utc_datetime_msec"> = msec
+    const type: Type<Date, "utcDatetime" | "utcDatetimeMsec"> = msec
       ? types.utcDatetimeMsec
       : types.utcDatetime;
     const now = msec ? () => new Date() : truncatedNow;
@@ -591,7 +597,9 @@ export function schema<const S extends string, const F extends Fields>(
     throw new TypeError(`invalid schema source: ${JSON.stringify(source)}`);
 
   const names = Object.keys(fields) as (keyof F & string)[];
-  const pick = (predicate: (options: FieldOptions<unknown>) => boolean) =>
+  const pick = (
+    predicate: (options: ResolvedFieldOptions<unknown>) => boolean,
+  ) =>
     Object.freeze(
       names.filter((name) => predicate((fields[name] as AnyField).options)),
     );
