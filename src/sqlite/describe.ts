@@ -3,8 +3,9 @@
  */
 
 import { type Kysely, sql } from "kysely";
-import type { TableDescription } from "../adapter.ts";
+import type { ColumnDescription, TableDescription } from "../adapter.ts";
 import type { ColumnType } from "../migrate/dsl.ts";
+import type { BaseType, PrimitiveType } from "../type.ts";
 
 // The migration type of a declared column type. SQLite keeps the declared
 // type as written, so the types ekto's migrations write (INTEGER, TEXT…) and
@@ -94,4 +95,71 @@ export async function describeTables(
     });
   }
   return result;
+}
+
+type Affinity = "INTEGER" | "TEXT" | "BLOB" | "REAL" | "NUMERIC";
+
+/** The affinity of a declared type, by SQLite's rules. */
+function affinity(declared: string): Affinity {
+  const type = declared.toUpperCase();
+  if (type.includes("INT")) return "INTEGER";
+  if (/CHAR|CLOB|TEXT/.test(type)) return "TEXT";
+  if (type === "" || type.includes("BLOB")) return "BLOB";
+  if (/REAL|FLOA|DOUB/.test(type)) return "REAL";
+  return "NUMERIC";
+}
+
+// The affinities that store each primitive type as the adapter writes it:
+// booleans as 0 and 1, dates, times and UUIDs as text, maps and arrays as
+// JSON text, decimals as numbers or text.
+const FITS: Readonly<Record<BaseType, readonly Affinity[]>> = {
+  id: ["INTEGER", "NUMERIC"],
+  integer: ["INTEGER", "NUMERIC"],
+  float: ["REAL", "NUMERIC"],
+  decimal: ["NUMERIC", "TEXT"],
+  boolean: ["INTEGER", "NUMERIC"],
+  string: ["TEXT"],
+  binary: ["BLOB"],
+  map: ["TEXT"],
+  uuid: ["TEXT"],
+  date: ["TEXT"],
+  time: ["TEXT"],
+  utcDatetime: ["TEXT"],
+  utcDatetimeMsec: ["TEXT"],
+  any: [],
+};
+
+// The primitive types a column of each recognized migration type holds: a
+// column declared DATE or JSON says what it is for, whatever its affinity.
+const DECLARED: Readonly<Record<string, readonly BaseType[]>> = {
+  boolean: ["boolean"],
+  date: ["date"],
+  time: ["time"],
+  utcDatetime: ["utcDatetime", "utcDatetimeMsec"],
+  uuid: ["uuid"],
+  map: ["map"],
+  decimal: ["decimal"],
+};
+
+/**
+ * `Adapter.columnFits` for SQLite. Columns have affinities, not types, so a
+ * column fits when its affinity stores the type's values unchanged, or when
+ * its declared type names the type (`DATE`, `JSON`, `UUID`…).
+ */
+export function columnFits(
+  column: ColumnDescription,
+  type: PrimitiveType,
+): boolean {
+  if (type === "any") return true;
+  const declared =
+    typeof column.type === "string" ? DECLARED[column.type] : undefined;
+  // Arrays are stored as JSON text.
+  if (typeof type !== "string")
+    return (
+      affinity(column.dbType) === "TEXT" || (declared?.includes("map") ?? false)
+    );
+  return (
+    FITS[type].includes(affinity(column.dbType)) ||
+    (declared?.includes(type) ?? false)
+  );
 }

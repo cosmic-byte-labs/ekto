@@ -184,6 +184,75 @@ export default migration({
     }
   });
 
+  test("check compares the schemas of files, a folder or the configuration with their tables", async () => {
+    await run("migrate");
+    const folder = join(dir, "checked");
+    await mkdir(join(folder, "blog"), { recursive: true });
+    const module = (name: string, fields: string) =>
+      `import { schema, t } from ${url("../index.ts")};
+export const ${name} = schema("users", { ${fields} });
+export const other = 1;
+`;
+    await writeFile(
+      join(folder, "user.ts"),
+      module("User", "id: t.id(), email: t.string({ nullable: true })"),
+    );
+    // Not a module of schemas: tests are left alone.
+    await writeFile(join(folder, "user.test.ts"), "throw new Error('no');\n");
+    try {
+      assert.equal(await run("check", folder), 0);
+      assert.deepEqual(lines, ["1 schema checked: it matches its table"]);
+      assert.equal(await run("check", "--schemas-folder", folder), 0);
+      assert.deepEqual(lines, ["1 schema checked: it matches its table"]);
+
+      await writeFile(
+        join(folder, "blog", "account.ts"),
+        module("Account", "id: t.id(), email: t.integer(), name: t.string()"),
+      );
+      assert.equal(await run("check", "--schemas-folder", folder), 1);
+      assert.deepEqual(lines, [
+        "error   users.email: the field's type is integer, but the column's is TEXT",
+        "error   users.email: the column may be null, but the field is not nullable",
+        "error   users.name: the table has no such column",
+        "2 schemas checked: 3 errors, 0 warnings",
+      ]);
+      assert.equal(await run("check", join(folder, "user.ts")), 0, "one file");
+
+      // The schemas of the configuration; --strict wants every column.
+      const config = join(dir, "schemas.config.ts");
+      await writeFile(
+        config,
+        `import base from ${JSON.stringify(pathToFileURL(join(dir, "ekto.config.ts")).href)};
+import { schema, t } from ${url("../index.ts")};
+
+const Id = schema("users", { id: t.id() });
+export default { ...base(), schemas: [Id] };
+`,
+      );
+      const out: string[] = [];
+      const check = (...args: string[]) => {
+        out.length = 0;
+        return main(["--config", config, "check", ...args], (l) => out.push(l));
+      };
+      assert.equal(await check(), 0);
+      assert.deepEqual(out, ["1 schema checked: it matches its table"]);
+      assert.equal(await check("--strict"), 1);
+      assert.deepEqual(out, [
+        "error   users.email: the schema has no field for this column",
+        "1 schema checked: 1 error, 0 warnings",
+      ]);
+
+      await assert.rejects(run("check", join(dir, "nowhere")), /not found/);
+      await mkdir(join(dir, "empty"));
+      await assert.rejects(
+        run("check", join(dir, "empty")),
+        /no schemas to check/,
+      );
+    } finally {
+      await run("rollback", "--all");
+    }
+  });
+
   test("usage and errors", async () => {
     assert.equal(await main([], () => {}), 1);
     assert.equal(await main(["--help"], () => {}), 0);

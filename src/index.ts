@@ -89,6 +89,11 @@ export {
   type ValidatorError,
 } from "./changeset.ts";
 export {
+  type CheckSchemasOptions,
+  checkSchemas,
+  type SchemaMismatch,
+} from "./check.ts";
+export {
   ChangeError,
   ConnectionError,
   ConstraintError,

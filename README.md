@@ -413,6 +413,43 @@ A `through` association is read only, and only preloaded: `repo.preload(users, "
 preloads `posts` and their `comments`, each with a query, and sets `comments` to the comments
 reached, each once. The associations on the way are loaded on the records too.
 
+### Checking schemas against the database
+
+A schema says what its table's columns hold, and TypeScript trusts it: a field declared
+`t.string()` gives records a `string`, even when the column may be `null` or is an `integer`.
+`checkSchemas` compares schemas with their tables and returns what does not match:
+
+```ts
+import { checkSchemas } from "ekto";
+
+const mismatches = await checkSchemas(repo, [User, Post]);
+// [{ kind: "nullability", severity: "error", schema: User, table: "users", column: "name",
+//    message: "users.name: the column may be null, but the field is not nullable" }]
+```
+
+For every stored field it checks that the table and the column exist, that the column's type can
+hold the field's, and that both agree on `null`:
+
+| Kind               | Severity | Meaning                                                         |
+| ------------------ | -------- | --------------------------------------------------------------- |
+| `missingTable`     | error    | The schema's table does not exist.                              |
+| `missingColumn`    | error    | The table has no column for a field.                            |
+| `incompatibleType` | error    | The column's type cannot hold the field's values.               |
+| `nullability`      | error    | The column may be `null`, but the field is not `nullable`.      |
+| `nullability`      | warning  | The field is `nullable`, but the column is `NOT NULL`.          |
+| `extraColumn`      | error    | The schema has no field for a column. Only with `strict: true`. |
+
+A schema may cover some of its table's columns unless you pass `{ strict: true }`. Types are
+compared by adapter: on PostgreSQL an `integer` field fits `int2`, `int4` and `int8`, a `string`
+field fits `text`, `varchar`, `char`, `citext` and enum types, a `map` fits `json` and `jsonb`; on
+SQLite, where columns have affinities, a column fits when its affinity stores the values unchanged
+or its declared type names the type (`DATE`, `JSON`, `UUID`). A custom type is checked by the
+primitive type it is stored as, `t.any()` fits every column, and virtual fields are not checked.
+The schemas `ekto gen.schemas` writes and the tables ekto's migrations create pass.
+
+Nothing runs the check for you. Run it in a test or in CI with [`ekto check`](#the-ekto-command),
+which exits with 1 when there are errors.
+
 ## Changesets
 
 <picture>
@@ -940,12 +977,25 @@ ekto gen.migration add_posts  # create an empty migration
 ekto gen.schema Post posts title body:text
                               # create a schema and its migration
 ekto gen.schemas              # write schemas for an existing database
+ekto check                    # compare schemas with their tables
 ```
 
 `migrate` and `rollback` take `--step N`, `--to VERSION` or `--all`. `gen.migration` creates
 `migrations/<timestamp>_add_posts.ts`, and `gen.schema` creates a schema with a changeset. With
 `--js`, or `language: "js"` in the config, the generators write JavaScript files instead of
 TypeScript.
+
+`check` runs [`checkSchemas`](#checking-schemas-against-the-database) on the schemas exported by
+the modules in `schemasFolder` (`src/schemas` by default; test files are skipped), on the config's
+`schemas: [User, Post]` when it lists them, or on the files and folders you name:
+`ekto check src/accounts src/blog/post.ts`. It prints one line per mismatch and exits with 1 when
+any is an error; `--strict` also wants a field for every column.
+
+```text
+error   users.name: the column may be null, but the field is not nullable
+warning posts.title: the field is nullable, but the column is NOT NULL
+2 schemas checked: 1 error, 1 warning
+```
 
 `migrate`, `rollback` and `status` start the Repo with a pool of 2 (`--pool-size N`). On PostgreSQL
 the migration lock holds one connection while another runs the migration, so a pool of one fails.

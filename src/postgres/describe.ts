@@ -6,6 +6,7 @@
 import { type Kysely, sql } from "kysely";
 import type { ColumnDescription, TableDescription } from "../adapter.ts";
 import type { ColumnType } from "../migrate/dsl.ts";
+import type { BaseType, PrimitiveType } from "../type.ts";
 
 // The migration types of PostgreSQL's types (the inverse of the DDL's).
 const TYPES: Readonly<Record<string, string>> = {
@@ -55,9 +56,16 @@ export async function describeTables(
     column_default: string | null;
     datetime_precision: number | null;
     is_identity: string;
+    is_enum: boolean;
   }>`
     SELECT c.table_name, c.column_name, c.udt_name, c.is_nullable,
-      c.column_default, c.datetime_precision, c.is_identity
+      c.column_default, c.datetime_precision, c.is_identity,
+      EXISTS (
+        SELECT 1 FROM pg_type ty
+        JOIN pg_namespace tn ON tn.oid = ty.typnamespace
+        WHERE ty.typname = c.udt_name AND tn.nspname = c.udt_schema
+          AND ty.typtype = 'e'
+      ) AS is_enum
     FROM information_schema.columns c
     JOIN information_schema.tables t
       ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -121,6 +129,7 @@ export async function describeTables(
       generated:
         c.is_identity === "YES" ||
         (c.column_default?.startsWith("nextval(") ?? false),
+      ...(c.is_enum && { enum: true }),
     });
   }
   return [...tables].map(([name, cols]) => ({
@@ -137,4 +146,39 @@ export async function describeTables(
       .filter((u) => u.table_name === name)
       .map((u) => ({ column: u.column_name, name: u.index_name })),
   }));
+}
+
+// The column types (`udt_name`) that hold each primitive type: what the
+// migrations write, and the types the driver reads and writes the same way.
+const FITS: Readonly<Record<BaseType, readonly string[]>> = {
+  id: ["int2", "int4", "int8"],
+  integer: ["int2", "int4", "int8"],
+  float: ["float4", "float8"],
+  decimal: ["numeric"],
+  boolean: ["bool"],
+  string: ["text", "varchar", "bpchar", "name", "citext"],
+  binary: ["bytea"],
+  map: ["json", "jsonb"],
+  uuid: ["uuid"],
+  date: ["date"],
+  time: ["time"],
+  utcDatetime: ["timestamp", "timestamptz"],
+  utcDatetimeMsec: ["timestamp", "timestamptz"],
+  any: [],
+};
+
+function fits(udt: string, isEnum: boolean, type: PrimitiveType): boolean {
+  if (type === "any") return true;
+  if (typeof type !== "string")
+    return udt.startsWith("_") && fits(udt.slice(1), false, type[1]);
+  // An enum's values are read and written as strings.
+  return FITS[type].includes(udt) || (type === "string" && isEnum);
+}
+
+/** `Adapter.columnFits` for PostgreSQL. */
+export function columnFits(
+  column: ColumnDescription,
+  type: PrimitiveType,
+): boolean {
+  return fits(column.dbType, column.enum ?? false, type);
 }

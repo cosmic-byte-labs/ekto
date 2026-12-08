@@ -2,19 +2,23 @@
  * The `ekto` command: `ekto migrate`, `ekto rollback`, `ekto status`,
  * `ekto gen.migration <name>` (Ecto's `mix ecto.migrate`, `ecto.rollback`,
  * `ecto.migrations` and `ecto.gen.migration`), `ekto gen.schema`
- * (Phoenix's `mix phx.gen.schema`) and `ekto gen.schemas`, which writes
- * schemas for an existing database's tables.
+ * (Phoenix's `mix phx.gen.schema`), `ekto gen.schemas`, which writes
+ * schemas for an existing database's tables, and `ekto check`, which
+ * compares schemas with their tables.
  *
  * The configuration file (`ekto.config.ts` or `ekto.config.js`, or
  * `--config`) default-exports an `EktoConfig`, or a function returning it.
  */
 
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { MigrationLockStrategy } from "../adapter.ts";
+import { checkSchemas } from "../check.ts";
 import { createRepo, type RepoConfig } from "../repo.ts";
+import { type AnySchema, isSchema } from "../schema.ts";
 import {
   generate,
   generateSchema,
@@ -59,8 +63,16 @@ export interface EktoConfig {
   readonly migrationAdvisoryLockRetryIntervalMs?: number;
   /** With `"pgAdvisoryLock"`, how many times to try again, `Infinity` by default. */
   readonly migrationAdvisoryLockMaxTries?: number;
-  /** Where `gen.schema` writes schemas, `src/schemas` by default. */
+  /**
+   * Where `gen.schema` writes schemas and `check` looks for them,
+   * `src/schemas` by default.
+   */
   readonly schemasFolder?: string;
+  /**
+   * The schemas `ekto check` compares with their tables, when they are not
+   * (all) in `schemasFolder`: `schemas: [User, Post]`.
+   */
+  readonly schemas?: readonly AnySchema[];
   /** The migrations `gen.schema` writes: `ekto` (the default), `kysely` or `none`. */
   readonly migrationFormat?: MigrationFormat;
   /**
@@ -88,6 +100,10 @@ commands:
                         gen.schema Post posts title body:text user_id:references:users
   gen.schemas [table[:Name]...]
                         create schemas for the database's tables, all by default
+  check [file|folder...]
+                        compare schemas with their tables: the schemas the
+                        files export (default: the configuration's schemas,
+                        or those in the schemas folder)
 
 options:
   --all                 run (or roll back) every migration
@@ -98,8 +114,9 @@ options:
   --pool-size N         migrate, rollback and status: the Repo's pool size (default 2)
   --config FILE         configuration file (default: ekto.config.ts or .js)
   --migrations-folder DIR  migrations folder (overrides the configuration)
-  --schemas-folder DIR  schemas folder, for gen.schema and gen.schemas
+  --schemas-folder DIR  schemas folder, for gen.schema, gen.schemas and check
                         (overrides the configuration)
+  --strict              check: every column needs a field as well
   --migration-format FORMAT  gen.schema's migration: ekto, kysely or none
   --no-migration        as --migration-format none
   --binary-id           gen.schema: UUID primary key and references
@@ -137,6 +154,39 @@ async function loadConfig(path: string | undefined): Promise<EktoConfig> {
 
 const pad = (s: string, n: number) => s.padEnd(n);
 
+const MODULE = /\.[cm]?[jt]s$/;
+
+/** The modules in `path`: the file itself, or those of a folder (not tests or declarations). */
+async function moduleFiles(path: string): Promise<string[]> {
+  if (!existsSync(path)) throw new Error(`${path} not found`);
+  if (!statSync(path).isDirectory()) return [path];
+  const entries = await readdir(path, { recursive: true, withFileTypes: true });
+  return entries
+    .filter(
+      (e) =>
+        e.isFile() &&
+        MODULE.test(e.name) &&
+        !/\.d\.[cm]?ts$|\.test\.|\.test-helper\./.test(e.name) &&
+        !e.parentPath.split(/[\\/]/).includes("node_modules"),
+    )
+    .map((e) => join(e.parentPath, e.name))
+    .sort();
+}
+
+/** The schemas the modules at `paths` export. */
+async function exportedSchemas(paths: readonly string[]): Promise<AnySchema[]> {
+  const schemas = new Set<AnySchema>();
+  for (const path of paths)
+    for (const file of await moduleFiles(path)) {
+      const module = await import(pathToFileURL(resolve(file)).href);
+      for (const value of Object.values(module))
+        if (isSchema(value)) schemas.add(value);
+    }
+  return [...schemas];
+}
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 /** Runs the command line `args`; returns the exit code. */
 export async function main(
   args: readonly string[],
@@ -159,6 +209,7 @@ export async function main(
       "no-migration": { type: "boolean" },
       "binary-id": { type: "boolean" },
       "no-binary-id": { type: "boolean" },
+      strict: { type: "boolean" },
       js: { type: "boolean" },
       ts: { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -276,6 +327,40 @@ export async function main(
       for (const file of written) out(`* creating ${file}`);
       for (const file of skipped) out(`* skipping ${file} (it exists)`);
       return 0;
+    } finally {
+      await repo.stop();
+    }
+  }
+
+  if (command === "check") {
+    const config = await loadConfig(values.config);
+    const folder = values["schemas-folder"];
+    const schemas =
+      rest.length > 0
+        ? await exportedSchemas(rest)
+        : config.schemas !== undefined && folder === undefined
+          ? [...config.schemas]
+          : await exportedSchemas([
+              folder ?? config.schemasFolder ?? "src/schemas",
+            ]);
+    if (schemas.length === 0)
+      throw new Error(
+        "no schemas to check: name the files that export them, or set schemas or schemasFolder in the configuration",
+      );
+    const repo = createRepo(config.repo);
+    try {
+      const mismatches = await checkSchemas(repo, schemas, {
+        strict: values.strict ?? false,
+      });
+      for (const m of mismatches) out(`${pad(m.severity, 8)}${m.message}`);
+      const errors = mismatches.filter((m) => m.severity === "error").length;
+      const warnings = mismatches.length - errors;
+      out(
+        mismatches.length === 0
+          ? `${count(schemas.length, "schema")} checked: ${schemas.length === 1 ? "it matches its table" : "they match their tables"}`
+          : `${count(schemas.length, "schema")} checked: ${count(errors, "error")}, ${count(warnings, "warning")}`,
+      );
+      return errors > 0 ? 1 : 0;
     } finally {
       await repo.stop();
     }
