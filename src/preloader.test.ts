@@ -1466,6 +1466,17 @@ describe("Repo.preload on SQLite", () => {
         "3 keys, 3 keys and 1 key, each with the refinement's parameter",
       );
 
+      // Few keys, but a refinement that takes most of the parameters.
+      queries.length = 0;
+      await Repo.preload(users.slice(0, 2), {
+        posts: (q) => q.where("title", "in", ["p1", "p2", "p3"]),
+      });
+      assert.deepEqual(
+        queries.map((query) => query.params.length),
+        [4, 4],
+        "a key a query, though 2 keys are no more than half of 4",
+      );
+
       queries.length = 0;
       const posts = await Repo.preload(await Repo.all(Post), "tags");
       assert.deepEqual(

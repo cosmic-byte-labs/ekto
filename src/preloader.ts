@@ -663,9 +663,7 @@ function batches(
   ids: readonly unknown[],
 ): readonly (readonly unknown[])[] {
   const max = context.maxParameters;
-  if (max === undefined || context.arrayParameters || ids.length <= max / 2) {
-    return [ids];
-  }
+  if (max === undefined || context.arrayParameters) return [ids];
   const taken =
     refined.compile().parameters.length +
     reflection.where.reduce(
@@ -679,6 +677,7 @@ function batches(
       0,
     );
   const size = Math.max(1, max - taken);
+  if (ids.length <= size) return [ids];
   const result: unknown[][] = [];
   for (let i = 0; i < ids.length; i += size) {
     result.push(ids.slice(i, i + size));

@@ -127,6 +127,7 @@ class Note extends schema("q_posts", {
       where: { email: "ann@x" },
     }),
     keyless: belongsTo(() => Keyless, { foreignKey: "user_id" }),
+    loose: belongsTo(() => Loose, { foreignKey: "user_id" }),
     author: belongsTo(() => Author, { foreignKey: "user_id" }),
   };
 }
@@ -1137,6 +1138,36 @@ function suite(
         first?.notes[0]?.writer?.notes.map((n) => n.title).sort(),
         ["Ecto", "Elixir"],
       );
+
+      // A record without a primary key on the way is found by its columns:
+      // ann, the user of two posts, has both of her posts under each.
+      const through = await repo.all(
+        from(Note, {
+          preload: { loose: autoJoin({ posts: autoJoin() }) },
+        }).orderBy("q_posts.id"),
+      );
+      const keyed = await repo.all(
+        from(Note, {
+          preload: { author: autoJoin({ posts: autoJoin() }) },
+        }).orderBy("q_posts.id"),
+      );
+      assert.ok(through.length > 2);
+      assert.deepEqual(
+        through.map((n) => [
+          n.title,
+          n.loose?.email,
+          n.loose?.posts.map((p) => p.title).sort(),
+        ]),
+        keyed.map((n) => [
+          n.title,
+          n.author?.email,
+          n.author?.posts.map((p) => p.title).sort(),
+        ]),
+      );
+      assert.deepEqual(through[0]?.loose?.posts.map((p) => p.title).sort(), [
+        "Ecto",
+        "Elixir",
+      ]);
 
       // joined: the query's join decides which records are loaded and in
       // which order.
