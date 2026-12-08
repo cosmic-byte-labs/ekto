@@ -651,6 +651,104 @@ type PreloadValue<DB, R> =
   | PreloadRefine<DB, R>
   | readonly [PreloadRefine<DB, R>, PreloadSpec<R, DB>];
 
+declare const customBrand: unique symbol;
+
+/**
+ * A preload with a loader of your own: the value of `customPreload(loader)`
+ * in a preload spec. `T` is what the loader returns.
+ */
+export interface CustomPreload<T = unknown, P = unknown> {
+  readonly [customBrand]: { readonly result: T; readonly nested: P };
+}
+
+/**
+ * What the loader of a `customPreload` returns for association `N` of
+ * `S`: the related records, or for a many-to-many association
+ * `[ownerKey, record]` pairs.
+ */
+export type PreloadLoaderResult<S, N> = AssociationsOf<S>[N &
+  keyof AssociationsOf<S>] extends { readonly kind: "manyToMany" }
+  ? readonly (readonly [
+      ownerKey: unknown,
+      record: Infer<RelatedSchema<S, N>>,
+    ])[]
+  : readonly Infer<RelatedSchema<S, N>>[];
+
+/**
+ * What `customPreload` returns: a value that is not a plain object, so
+ * that it is not taken for a nested preload spec.
+ */
+export class CustomLoader {
+  readonly loader: (ids: readonly unknown[]) => unknown;
+  readonly nested: unknown;
+
+  constructor(loader: (ids: readonly unknown[]) => unknown, nested: unknown) {
+    this.loader = loader;
+    this.nested = nested;
+    Object.freeze(this);
+  }
+}
+
+/**
+ * Preloads an association with a function of your own instead of a query
+ * of the Repo (Ecto's `preload: [posts: &load_posts/1]`): to load from a
+ * cache, another Repo or service, or with SQL a preload query cannot
+ * express, like the newest three posts of each user.
+ *
+ * ```ts
+ * const users = await repo.preload(records, {
+ *   posts: customPreload(async (ids: readonly number[]) =>
+ *     other.all(from(Post).where("author_id", "in", ids)),
+ *   ),
+ * });
+ * ```
+ *
+ * The loader is called once, with the keys of all the records that need
+ * the association: the distinct values of the association's owner key that
+ * are not null (the foreign key of a `belongsTo` association, otherwise the
+ * key the related records refer to). It is not called when there are none.
+ * It returns, or resolves to, the related records in the order they should
+ * have in a list. Each is given to the record whose key equals its related
+ * key: the referenced field of a `belongsTo` association, otherwise the
+ * foreign key, which the records must therefore have.
+ *
+ * The related records of a **many-to-many** association do not have the
+ * key of their owner, so its loader returns `[ownerKey, record]` pairs:
+ *
+ * ```ts
+ * customPreload(async (ids: readonly number[]) => {
+ *   const rows = await repo.all(taggings(ids)); // { post_id, ...tag columns }
+ *   return rows.map((row) => [row.post_id, tagOf(row)] as const);
+ * });
+ * ```
+ *
+ * Nothing of the association applies to what a loader returns: not its
+ * `where`, its `preloadOrder`, or the batches of keys of a database with a
+ * limit of parameters. `nested` is preloaded into the returned records,
+ * which must then be records of the related schema (of a Repo, or of
+ * `load()`).
+ */
+export function customPreload<T>(
+  // biome-ignore lint/suspicious/noExplicitAny: the keys have the type the loader gives them
+  loader: (ids: readonly any[]) => T | Promise<T>,
+): CustomPreload<T, never>;
+export function customPreload<T, const P>(
+  // biome-ignore lint/suspicious/noExplicitAny: the keys have the type the loader gives them
+  loader: (ids: readonly any[]) => T | Promise<T>,
+  nested: P,
+): CustomPreload<T, P>;
+export function customPreload(loader: unknown, nested?: unknown): unknown {
+  if (typeof loader !== "function") {
+    throw new TypeError(
+      `customPreload expects a function that loads the related records, got: ${inspect(loader)}`,
+    );
+  }
+  return new CustomLoader(
+    loader as (ids: readonly unknown[]) => unknown,
+    nested,
+  );
+}
+
 /**
  * What to preload (Ecto's preloads): an association name, an array of
  * specs, or an object whose values are `true`, nested specs, a function
@@ -674,10 +772,12 @@ export type PreloadSpec<S, DB = any> =
   | AssociationName<S>
   | readonly PreloadSpec<S, DB>[]
   | {
-      readonly [N in AssociationName<S>]?: PreloadValue<
-        DB,
-        RelatedSchema<S, N>
-      >;
+      readonly [N in AssociationName<S>]?:
+        | PreloadValue<DB, RelatedSchema<S, N>>
+        | CustomPreload<
+            PreloadLoaderResult<S, N>,
+            PreloadSpec<RelatedSchema<S, N>, DB>
+          >;
     };
 
 declare const joinBrand: unique symbol;
@@ -827,11 +927,12 @@ export type QueryPreloadSpec<S, DB = any, A extends string = string> =
   | AssociationName<S>
   | readonly QueryPreloadSpec<S, DB, A>[]
   | {
-      readonly [N in AssociationName<S>]?: QueryPreloadValue<
-        DB,
-        RelatedSchema<S, N>,
-        A
-      >;
+      readonly [N in AssociationName<S>]?:
+        | QueryPreloadValue<DB, RelatedSchema<S, N>, A>
+        | CustomPreload<
+            PreloadLoaderResult<S, N>,
+            PreloadSpec<RelatedSchema<S, N>, DB>
+          >;
     };
 
 // biome-ignore lint/complexity/noBannedTypes: the type with no properties
@@ -849,11 +950,13 @@ type Nested<V> = V extends {
   readonly [joinBrand]: { readonly nested: infer P };
 }
   ? P
-  : V extends readonly [unknown, infer P]
+  : V extends { readonly [customBrand]: { readonly nested: infer P } }
     ? P
-    : V extends true | undefined | ((...args: never[]) => unknown)
-      ? never
-      : V;
+    : V extends readonly [unknown, infer P]
+      ? P
+      : V extends true | undefined | ((...args: never[]) => unknown)
+        ? never
+        : V;
 
 /** The associations of an object spec that are always preloaded. */
 type AlwaysLoaded<S, P> = {

@@ -11,6 +11,7 @@ import type { QueryEvent } from "./adapter.ts";
 import {
   autoJoin,
   belongsTo,
+  customPreload,
   hasMany,
   hasOne,
   joined,
@@ -1192,6 +1193,40 @@ function suite(
       assert.deepEqual(
         limited.map((f) => [f.email, f.notes.map((n) => n.title)]),
         [["ann@x", ["Ecto"]]],
+      );
+    });
+
+    test("a query preloads with a loader of its own (customPreload)", async () => {
+      const calls: (readonly number[])[] = [];
+      const writer = customPreload(async (ids: readonly number[]) => {
+        calls.push(ids);
+        return repo.all(from(Fan).where("id", "in", ids));
+      });
+      const notes = await repo.all(
+        from(Note, { preload: { writer } }).orderBy("q_posts.id"),
+      );
+      assert.deepEqual(calls, [[ann.id, bob.id]]);
+      assert.deepEqual(
+        notes.map((n) => [n.title, n.writer?.email]),
+        [
+          ["Ecto", "ann@x"],
+          ["Elixir", "ann@x"],
+          ["Kysely", "bob@x"],
+        ],
+      );
+      // Under a join preload, and not with a join.
+      const fans = await repo.all(
+        from(Fan, {
+          preload: { notes: autoJoin({ writer }) },
+        }).where("q_users.id", "=", bob.id),
+      );
+      assert.equal(fans[0]?.notes[0]?.writer?.email, "bob@x");
+      assert.throws(
+        () =>
+          from(Note, { preload: { writer } }).$call(
+            preload({ writer: autoJoin() }),
+          ),
+        /cannot preload writer both with a loader of its own \(customPreload\) and with a join/,
       );
     });
 

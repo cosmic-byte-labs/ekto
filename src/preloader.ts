@@ -14,7 +14,12 @@ import {
   type SelectQueryNode,
   sql,
 } from "kysely";
-import { association, JoinPreload, type Reflection } from "./association.ts";
+import {
+  association,
+  CustomLoader,
+  JoinPreload,
+  type Reflection,
+} from "./association.ts";
 import { schemaQuery } from "./query.ts";
 import { type AnySchema, getMeta, putMeta } from "./schema.ts";
 
@@ -77,14 +82,22 @@ export type JoinSpec =
   | { readonly kind: "joined"; readonly alias: string }
   | { readonly kind: "auto" };
 
-/**
- * A normalized preload: per association, its query refinement, its join
- * when it is preloaded from a join of the query, and its nested preloads.
- */
-export type Preloads = Map<
-  string,
-  { query: Refine | undefined; join: JoinSpec | undefined; nested: Preloads }
->;
+/** The loader of a `customPreload`. */
+type Loader = (ids: readonly unknown[]) => unknown;
+
+/** How an association is preloaded, and what is preloaded into it. */
+interface Entry {
+  /** The refinement of its query. */
+  query?: Refine | undefined;
+  /** Its join, when it is preloaded from a join of the query. */
+  join?: JoinSpec | undefined;
+  /** Its loader, when it is preloaded with `customPreload`. */
+  loader?: Loader | undefined;
+  nested: Preloads;
+}
+
+/** A normalized preload: how each association is preloaded. */
+export type Preloads = Map<string, Entry>;
 
 /**
  * Where a spec is, for its join preloads: at the root of a query's
@@ -164,7 +177,7 @@ function normalize(
   // What is under a preload with a query of its own cannot join.
   const under = place === "records" ? place : "nested";
   if (typeof spec === "string") {
-    merge(into, spec, undefined, undefined, new Map());
+    merge(into, spec, { nested: new Map() });
   } else if (Array.isArray(spec)) {
     for (const item of spec) normalize(item, original, into, place);
   } else if (isPlainObject(spec)) {
@@ -172,9 +185,15 @@ function normalize(
       // An undefined value leaves the association out (a conditional spec).
       if (value === undefined) continue;
       if (value === true) {
-        merge(into, name, undefined, undefined, new Map());
+        merge(into, name, { nested: new Map() });
       } else if (typeof value === "function") {
-        merge(into, name, value as Refine, undefined, new Map());
+        merge(into, name, { query: value as Refine, nested: new Map() });
+      } else if (value instanceof CustomLoader) {
+        const nested =
+          value.nested === undefined
+            ? new Map()
+            : normalize(value.nested, original, new Map(), under);
+        merge(into, name, { loader: value.loader, nested });
       } else if (value instanceof JoinPreload) {
         if (place !== "query") joinMisplaced(name, original, place);
         const nested =
@@ -185,24 +204,17 @@ function normalize(
           value.kind === "joined"
             ? { kind: "joined", alias: value.alias as string }
             : { kind: "auto" };
-        merge(into, name, undefined, join, nested);
+        merge(into, name, { join, nested });
       } else if (Array.isArray(value) && typeof value[0] === "function") {
         if (value.length !== 2) invalid(value, original);
-        merge(
-          into,
-          name,
-          value[0],
-          undefined,
-          normalize(value[1], original, new Map(), under),
-        );
+        merge(into, name, {
+          query: value[0],
+          nested: normalize(value[1], original, new Map(), under),
+        });
       } else {
-        merge(
-          into,
-          name,
-          undefined,
-          undefined,
-          normalize(value, original, new Map(), under),
-        );
+        merge(into, name, {
+          nested: normalize(value, original, new Map(), under),
+        });
       }
     }
   } else {
@@ -229,21 +241,21 @@ function invalid(spec: unknown, original: unknown): never {
   );
 }
 
-function merge(
-  into: Preloads,
-  name: string,
-  query: Refine | undefined,
-  join: JoinSpec | undefined,
-  nested: Preloads,
-): void {
+function merge(into: Preloads, name: string, entry: Entry): void {
   const existing = into.get(name);
   if (existing === undefined) {
-    into.set(name, { query, join, nested });
+    into.set(name, entry);
     return;
   }
+  const { query, join, loader, nested } = entry;
   if (existing.query !== undefined && query !== undefined) {
     throw new TypeError(
       `cannot preload ${name} as it has been supplied more than once with different queries`,
+    );
+  }
+  if (existing.loader !== undefined && loader !== undefined) {
+    throw new TypeError(
+      `cannot preload ${name} as it has been supplied more than once with different loaders`,
     );
   }
   if (
@@ -260,14 +272,23 @@ function merge(
   }
   existing.query ??= query;
   existing.join ??= join;
+  existing.loader ??= loader;
   if (existing.query !== undefined && existing.join !== undefined) {
     throw new TypeError(
       `cannot preload ${name} both with a join and with a query of its own`,
     );
   }
-  for (const [child, value] of nested) {
-    merge(existing.nested, child, value.query, value.join, value.nested);
+  if (
+    existing.loader !== undefined &&
+    (existing.query !== undefined || existing.join !== undefined)
+  ) {
+    throw new TypeError(
+      `cannot preload ${name} both with a loader of its own (customPreload) and with a ${
+        existing.join !== undefined ? "join" : "query"
+      }`,
+    );
   }
+  for (const [child, value] of nested) merge(existing.nested, child, value);
 }
 
 /**
@@ -300,18 +321,14 @@ async function preloadEach(
 
   // As Ecto's `maybe_pmap`, the associations load concurrently (each with
   // its nested preloads) unless in a transaction or told not to.
-  const load = async ([name, { query, nested }]: [
-    string,
-    { query: Refine | undefined; nested: Preloads },
-  ]) =>
+  const load = async ([name, entry]: [string, Entry]) =>
     [
       name,
       await preloadAssociation(
         context,
         association(schema, name),
         owners,
-        query,
-        nested,
+        entry,
         mode,
       ),
     ] as const;
@@ -341,8 +358,7 @@ async function preloadAssociation(
   context: PreloadContext,
   reflection: Reflection,
   owners: readonly Rec[],
-  query: Refine | undefined,
-  nested: Preloads,
+  { query, loader, nested }: Entry,
   mode: Mode,
 ): Promise<(owner: Rec) => unknown> {
   const { name, cardinality, ownerKey } = reflection;
@@ -371,7 +387,11 @@ async function preloadAssociation(
   }
 
   const fetched =
-    ids.length > 0 ? await fetch(context, reflection, ids, query) : [];
+    ids.length === 0
+      ? []
+      : loader === undefined
+        ? await fetch(context, reflection, ids, query)
+        : await fetchCustom(context, reflection, ids, loader);
   children.push(...fetched.map(([, child]) => child));
 
   // Nested preloads run once over all related records, loaded and fetched.
@@ -452,6 +472,53 @@ async function fetch(
             ),
           );
     return [keyOf(key), record];
+  });
+}
+
+/**
+ * The related records the loader of a `customPreload` returns for the
+ * given owner keys, each with the key of the owner it belongs to: its
+ * related key, or for a many-to-many association the key it is paired
+ * with.
+ */
+async function fetchCustom(
+  context: PreloadContext,
+  reflection: Reflection,
+  ids: readonly unknown[],
+  loader: Loader,
+): Promise<[key: unknown, record: object][]> {
+  const { name, relatedKey, related } = reflection;
+  const result: unknown = await loader(ids);
+  const pairs = reflection.join !== undefined;
+  const expected = pairs
+    ? "an array of [ownerKey, record] pairs, as the association is many-to-many"
+    : `an array of ${related.source} records`;
+  if (!Array.isArray(result)) {
+    throw new TypeError(
+      `the customPreload loader of ${name} must return ${expected}, got: ${inspect(result)}`,
+    );
+  }
+  return result.map((item: unknown) => {
+    const record: unknown = pairs
+      ? Array.isArray(item) && item.length === 2
+        ? item[1]
+        : undefined
+      : item;
+    if (typeof record !== "object" || record === null) {
+      throw new TypeError(
+        `the customPreload loader of ${name} must return ${expected}, got an item: ${inspect(item)}`,
+      );
+    }
+    const key = pairs ? (item as unknown[])[0] : (record as Rec)[relatedKey];
+    if (key === undefined || key === null) {
+      throw new TypeError(
+        pairs
+          ? `the customPreload loader of ${name} returned a pair without an owner key: ${inspect(item)}`
+          : `the customPreload loader of ${name} returned a record without ${relatedKey}, ` +
+              `the key its owner is found by: ${inspect(record)}`,
+      );
+    }
+    return [keyOf(ownerParam(context, reflection, key)), record];
   });
 }
 

@@ -12,10 +12,12 @@ import {
 import type { QueryEvent } from "./adapter.ts";
 import {
   belongsTo,
+  customPreload,
   hasMany,
   hasOne,
   manyToMany,
   type Preloaded,
+  type PreloadLoaderResult,
 } from "./association.ts";
 import { type KyselyDB, postgres } from "./postgres/index.ts";
 import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
@@ -503,6 +505,191 @@ describe("Repo.preload spec errors", () => {
     assert.equal(await Repo.preload(null, "author"), null);
     assert.deepEqual(await Repo.preload([] as (typeof post)[], "author"), []);
     assert.deepEqual(await Repo.preload([null], "author" as never), [null]);
+  });
+});
+
+describe("customPreload", () => {
+  // The loaders give the records; no query runs.
+  const Repo = dummyRepo();
+  const user = (id: number) => load(User, { id, email: `u${id}@x` });
+  const post = (id: number, author_id: number | null) =>
+    load(Post, { id, title: `p${id}`, author_id });
+  const comment = (id: number, post_id: number) =>
+    load(Comment, { id, body: `c${id}`, post_id });
+  const tag = (id: number) => load(Tag, { id, name: `t${id}` });
+
+  test("loads hasMany records by their foreign key, in the loader's order", async () => {
+    const calls: (readonly number[])[] = [];
+    const users = await Repo.preload([user(1), user(2), user(1), user(3)], {
+      posts: customPreload(async (ids: readonly number[]) => {
+        calls.push(ids);
+        return [post(12, 1), post(20, 2), post(11, 1)];
+      }),
+    });
+    assert.deepEqual(calls, [[1, 2, 3]], "once, with the distinct keys");
+    assert.deepEqual(
+      users.map((u) => u.posts.map((p) => p.id)),
+      [[12, 11], [20], [12, 11], []],
+    );
+    type _posts = Expect<
+      Equal<(typeof users)[number]["posts"], Infer<typeof Post>[]>
+    >;
+  });
+
+  test("loads belongsTo and hasOne records, and is not called without keys", async () => {
+    let calls = 0;
+    const author = customPreload((ids: readonly number[]) => {
+      calls++;
+      // A loader may return its records without a promise.
+      return ids.map(user);
+    });
+    const posts = await Repo.preload([post(1, 7), post(2, null), post(3, 7)], {
+      author,
+    });
+    assert.deepEqual(
+      posts.map((p) => p.author?.email ?? null),
+      ["u7@x", null, "u7@x"],
+    );
+    assert.equal(calls, 1);
+    const orphan = await Repo.preload(post(4, null), { author });
+    assert.equal(orphan.author, null);
+    assert.equal(calls, 1, "no record has a key");
+    // Loaded associations are kept unless forced.
+    await Repo.preload(posts, { author });
+    assert.equal(calls, 1);
+    await Repo.preload(posts, { author }, { force: true });
+    assert.equal(calls, 2);
+
+    // hasOne: as with a query, the last record wins.
+    const [first] = await Repo.preload([user(1)], {
+      profile: customPreload(async () => [
+        load(Profile, { id: 1, user_id: 1 }),
+        load(Profile, { id: 2, user_id: 1 }),
+      ]),
+    });
+    assert.equal(first?.profile?.id, 2);
+  });
+
+  test("a many-to-many loader returns [ownerKey, record] pairs", async () => {
+    const posts = await Repo.preload([post(1, null), post(2, null)], {
+      tags: customPreload(
+        async (ids: readonly number[]) =>
+          [
+            [ids[1], tag(5)],
+            [ids[0], tag(6)],
+            [ids[1], tag(6)],
+          ] as const,
+      ),
+    });
+    assert.deepEqual(
+      posts.map((p) => p.tags.map((t) => t.name)),
+      [["t6"], ["t5", "t6"]],
+    );
+    type _tags = Expect<
+      Equal<(typeof posts)[number]["tags"], Infer<typeof Tag>[]>
+    >;
+    type _pairs = Expect<
+      Equal<
+        PreloadLoaderResult<typeof Post, "tags">,
+        readonly (readonly [ownerKey: unknown, record: Infer<typeof Tag>])[]
+      >
+    >;
+    type _records = Expect<
+      Equal<
+        PreloadLoaderResult<typeof Post, "comments">,
+        readonly Infer<typeof Comment>[]
+      >
+    >;
+    await assert.rejects(
+      Repo.preload(post(1, null), {
+        tags: customPreload(async () => [tag(5)]),
+      } as never),
+      /the customPreload loader of tags must return an array of \[ownerKey, record\] pairs, as the association is many-to-many, got an item/,
+    );
+    await assert.rejects(
+      Repo.preload(post(1, null), {
+        tags: customPreload(async () => [[null, tag(5)]] as const),
+      }),
+      /returned a pair without an owner key/,
+    );
+  });
+
+  test("nested preloads load into the returned records", async () => {
+    const users = await Repo.preload([user(1), user(2)], {
+      posts: customPreload(async () => [post(10, 1), post(20, 2)], {
+        comments: customPreload(async (ids: readonly number[]) =>
+          ids.map((id) => comment(id + 1, id)),
+        ),
+      }),
+    });
+    assert.deepEqual(
+      users.map((u) => u.posts.map((p) => p.comments.map((c) => c.id))),
+      [[[11]], [[21]]],
+    );
+    type _comments = Expect<
+      Equal<
+        (typeof users)[number]["posts"][number]["comments"],
+        Infer<typeof Comment>[]
+      >
+    >;
+    // What is not a record of a schema cannot be preloaded into.
+    await assert.rejects(
+      Repo.preload(user(1), {
+        posts: customPreload(
+          async () => [{ id: 1, title: "x", author_id: 1 }],
+          { comments: customPreload(async () => []) },
+        ),
+      }),
+      TypeError,
+    );
+  });
+
+  test("rejects what is not a loader or not its result", async () => {
+    assert.throws(
+      () => customPreload("posts" as never),
+      /customPreload expects a function that loads the related records, got: 'posts'/,
+    );
+    await assert.rejects(
+      Repo.preload(user(1), {
+        posts: customPreload(async () => "nope"),
+      } as never),
+      /the customPreload loader of posts must return an array of pl_posts records, got: 'nope'/,
+    );
+    await assert.rejects(
+      Repo.preload(user(1), {
+        posts: customPreload(async () => [1]),
+      } as never),
+      /must return an array of pl_posts records, got an item: 1/,
+    );
+    await assert.rejects(
+      Repo.preload(user(1), {
+        posts: customPreload(async () => [{ id: 1, title: "x" }]),
+      } as never),
+      /returned a record without author_id, the key its owner is found by/,
+    );
+    await assert.rejects(
+      Repo.preload(user(1), [
+        { posts: customPreload(async () => []) },
+        { posts: (q) => q },
+      ]),
+      /cannot preload posts both with a loader of its own \(customPreload\) and with a query/,
+    );
+    await assert.rejects(
+      Repo.preload(user(1), [
+        { posts: customPreload(async () => []) },
+        { posts: customPreload(async () => []) },
+      ]),
+      /supplied more than once with different loaders/,
+    );
+    // An error of the loader is the error of the preload.
+    await assert.rejects(
+      Repo.preload(user(1), {
+        posts: customPreload(async () => {
+          throw new Error("cache is down");
+        }),
+      }),
+      /cache is down/,
+    );
   });
 });
 

@@ -763,6 +763,27 @@ Each to-many join also multiplies the rows: a user with 10 posts and 10 likes jo
 side is 100 rows. One to-many join per query is the rule of thumb; preload the others with
 queries of their own, which is the default for a reason.
 
+### Custom loaders
+
+`customPreload(loader)` preloads an association with a function of your own instead of a query
+of the Repo (Ecto's `preload: [posts: &load_posts/1]`): to load from a cache or another Repo,
+or with SQL a preload query cannot express. The loader is called once with the keys of all the
+records, and returns the related records, which are matched to their owners by their key:
+
+```ts
+// import { customPreload } from "ekto"
+const users = await repo.preload(records, {
+  posts: customPreload(async (ids: readonly number[]) =>
+    archive.all(from(Post).where("author_id", "in", ids).orderBy("id")),
+  ),
+});
+```
+
+The related records of a `manyToMany` association do not have the key of their owner, so its
+loader returns `[ownerKey, record]` pairs. The association's `where` and `preloadOrder` do not
+apply to what a loader returns. Nested preloads are the second argument,
+`customPreload(loader, "comments")`, and load into the returned records.
+
 ### Keys
 
 The query of an association filters by the keys of all the records. On PostgreSQL several keys
@@ -1026,7 +1047,8 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   `join: c in assoc(p, :comments)` is `joinAssoc("comments", { as: "c" })`.
 - `preload: [...]` in a query is `from(Post, { preload: [...] })` or
   `query.$call(preload([...]))`, and `Repo.preload` is `repo.preload`. Preloads run one query per
-  association. A join preload, `preload: [author: a]` of a joined binding, is
+  association; a function as a preload, `preload: [posts: &load_posts/1]`, is
+  `customPreload(loadPosts)`. A join preload, `preload: [author: a]` of a joined binding, is
   `preload({ author: joined("a") })`; `autoJoin()` adds the join itself.
 - Field options are an object: `field :name, :string, default: "x"` is
   `name: t.string({ default: "x" })`.
