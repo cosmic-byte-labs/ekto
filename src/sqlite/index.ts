@@ -327,8 +327,6 @@ class SqliteHandleDriver implements Driver {
   }
 
   async beginTransaction(connection: DatabaseConnection): Promise<void> {
-    // The mode Repo.transact asked for, or the Repo's default, which is
-    // also that of transactions started on its Kysely instance.
     const mode = requestedTransactionMode.getStore() ?? this.#mode;
     await connection.executeQuery(
       CompiledQuery.raw(mode === "immediate" ? "begin immediate" : "begin"),
@@ -444,13 +442,10 @@ function connector(driver: SqliteDriverName) {
  * const repo = createRepo<DB>({ adapter: sqlite(), database: "app.db" });
  * ```
  *
- * A Repo on SQLite has one connection, as Kysely gives out one SQLite
- * connection at a time: its queries run one after the other, a
- * transaction makes the others wait until it ends, and two transactions
- * of one Repo never overlap. A larger `poolSize` adds nothing.
- * node-sqlite3 runs queries on libuv's thread pool, as Exqlite runs them
- * on dirty schedulers, so a query waiting `busyTimeout` for the write lock
- * of another process does not block the event loop.
+ * The Repo has one connection: Kysely gives out one SQLite connection at
+ * a time, so its queries and transactions run one after the other.
+ * node-sqlite3 runs queries on libuv's thread pool, so a wait for another
+ * process's write lock does not block the event loop.
  *
  * `sqlite({ driver: "node:sqlite" })` connects with Node's built-in
  * `node:sqlite` instead, which needs no package (earlier Node 24 releases
@@ -460,10 +455,6 @@ function connector(driver: SqliteDriverName) {
  *
  * Values are stored as ecto_sqlite3 stores them: booleans as 0 and 1,
  * maps and arrays as JSON text, date-times as ISO 8601 text in UTC.
- *
- * Transactions begin `deferred` unless the Repo's `transactionMode` or
- * `repo.transact(fn, { mode: "immediate" })` says otherwise; see
- * {@link TransactionMode}.
  *
  * Unique violations are matched by the index name Ecto's conventions give
  * the reported columns (`users_email_index`); foreign key violations carry

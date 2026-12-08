@@ -329,12 +329,7 @@ export interface QueryResult<R> {
 
 /** Options of `Repo.transact`. */
 export interface TransactOptions {
-  /**
-   * How the transaction begins on SQLite, instead of the Repo's
-   * `transactionMode`. Other databases ignore it. A transaction inside
-   * another is a savepoint and has the outer one's mode: asking for
-   * `immediate` inside a `deferred` transaction throws.
-   */
+  /** SQLite's transaction mode, instead of the Repo's `transactionMode`. */
   readonly mode?: TransactionMode;
 }
 
@@ -646,16 +641,7 @@ export interface Repo<DB = any> {
    * or the failed step, its error and the changes before it.
    *
    * On SQLite, `{ mode: "immediate" }` takes the write lock when the
-   * transaction begins, which a transaction that reads and then writes
-   * what it read wants ({@link TransactionMode}):
-   *
-   * ```ts
-   * await repo.transact(async (tx) => {
-   *   const taken = await tx.aggregate(Seat, "count");
-   *   if (taken >= 10) return { ok: false, error: "full" };
-   *   return tx.insert(seat);
-   * }, { mode: "immediate" });
-   * ```
+   * transaction begins.
    */
   transact<C extends Record<string, unknown>>(
     multi: Multi<DB, C>,

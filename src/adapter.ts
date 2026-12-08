@@ -59,22 +59,14 @@ export interface ConnectionOptions {
   readonly busyTimeout?: number;
   /** SQLite's `foreign_keys` (default on). */
   readonly foreignKeys?: boolean;
-  /**
-   * How SQLite begins a transaction that names no mode (ecto_sqlite3's
-   * `default_transaction_mode`; default `deferred`). See
-   * {@link TransactionMode}.
-   */
+  /** SQLite's default {@link TransactionMode} (default `deferred`). */
   readonly transactionMode?: TransactionMode;
 }
 
 /**
- * How SQLite begins a transaction. `deferred` takes no lock until the
- * first statement, and the write lock only at the first write: of two
- * such transactions that read and then write, the second to write fails
- * with `SQLITE_BUSY` at once, as what it read is out of date.
- * `immediate` takes the write lock at the start, waiting up to
- * `busyTimeout` for it, so transactions that read and then write run one
- * after the other. Other databases have no such modes and ignore it.
+ * How SQLite begins a transaction: `deferred` takes the write lock at the
+ * first write, `immediate` when the transaction begins. Other databases
+ * ignore it.
  */
 export type TransactionMode = "deferred" | "immediate";
 
@@ -86,11 +78,7 @@ export function checkTransactionMode(mode: unknown): void {
     );
 }
 
-/**
- * The mode asked of the transaction being started in this async context.
- * Kysely's transaction settings have no place for it, so the SQLite
- * driver reads it here.
- */
+/** The mode asked of the transaction being started; the SQLite driver reads it. */
 export const requestedTransactionMode =
   new AsyncLocalStorage<TransactionMode>();
 
@@ -142,11 +130,7 @@ export interface Adapter {
    * as they are, as Exqlite's ping does.
    */
   ping?(connection: DatabaseConnection): Promise<void>;
-  /**
-   * Whether the driver begins transactions in the mode asked for, which
-   * it reads from `requestedTransactionMode` (SQLite). Without it, the
-   * mode given to `Repo.transact` is ignored.
-   */
+  /** Whether the driver has transaction modes (SQLite). */
   readonly transactionModes?: boolean;
   /**
    * Converts a value the driver returned into what the type loads (Ecto's
@@ -286,10 +270,7 @@ export interface ExecutorContext {
   /** The Repo's configuration, with its pool size. */
   readonly config: { readonly poolSize: number };
   readonly onQuery: ((event: QueryEvent) => void) | undefined;
-  /**
-   * The mode of a transaction that names none, for adapters with
-   * `transactionModes`.
-   */
+  /** The default transaction mode, for adapters with `transactionModes`. */
   readonly transactionMode?: TransactionMode | undefined;
   /** Closes the Repo's connections. */
   readonly stop: () => Promise<void>;
@@ -328,12 +309,7 @@ export class Executor<DB = unknown> {
     this.#mode = mode;
   }
 
-  /**
-   * The mode of the transaction this executor is in, for adapters with
-   * `transactionModes`. In the test sandbox it is the mode the code under
-   * test asked for: the sandbox's own transaction is the only one on its
-   * connection.
-   */
+  /** The mode of the transaction this executor is in, if the adapter has modes. */
   get transactionMode(): TransactionMode | undefined {
     return this.inTransaction ? this.#mode : undefined;
   }
@@ -347,9 +323,8 @@ export class Executor<DB = unknown> {
    * one, and returns an executor on it with the function that ends it:
    * `end(true)` commits (or releases the savepoint), `end(false)` rolls
    * back. With `sandbox`, the new executor reports no transaction, as code
-   * in Ecto's SQL sandbox sees none. `mode` is how a new transaction
-   * begins on SQLite; a savepoint has the mode of its transaction, so
-   * asking for `immediate` in a `deferred` one throws.
+   * in Ecto's SQL sandbox sees none. A savepoint has the mode of its
+   * transaction.
    */
   async begin(
     sandbox = false,
