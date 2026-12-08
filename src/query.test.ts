@@ -322,8 +322,10 @@ describe("queries", () => {
     type _preloading = Expect<
       Equal<RowOf<typeof preloading>, { id: number; email: string }>
     >;
-    const joined = from(Post).innerJoin("q_users", "q_users.id", "user_id");
-    type _joined = Expect<Equal<ResultOf<typeof joined>, Infer<typeof Post>>>;
+    const withUsers = from(Post).innerJoin("q_users", "q_users.id", "user_id");
+    type _withUsers = Expect<
+      Equal<ResultOf<typeof withUsers>, Infer<typeof Post>>
+    >;
     const cleared = from(Post).clearSelect().select("user_id");
     type _cleared = Expect<
       Equal<ResultOf<typeof cleared>, { user_id: number }>
