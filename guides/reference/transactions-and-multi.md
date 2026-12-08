@@ -79,7 +79,7 @@ await repo.transact(async (tx) => {
 });
 ```
 
-`insert`, `update`, `remove` and `insertOrUpdate` take it. The write runs in a savepoint, which is
+`insert`, `update`, `delete` and `insertOrUpdate` take it. The write runs in a savepoint, which is
 two more statements, so use it where the code carries on after a failure. Outside a transaction and
 on SQLite, where a failed statement leaves the transaction as it was, the option adds nothing. In
 the [test sandbox](../testing/testing-with-ekto.md) these writes get a savepoint without asking.
@@ -153,4 +153,6 @@ the lock clause. In any other transaction on SQLite it throws. So the code above
 databases: the lock does the work on PostgreSQL, the mode on SQLite.
 
 `forUpdate()` is the lock most databases have. PostgreSQL's own `forNoKeyUpdate()`, `forShare()`,
-`skipLocked()` and `noWait()` work the same way.
+`skipLocked()` and `noWait()` follow the same rules. On SQLite they are dropped with the lock: the
+transaction has waited for the write lock at its start, so nothing is skipped and nothing fails at
+once.

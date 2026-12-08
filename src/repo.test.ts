@@ -544,6 +544,15 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         Repo.getByOrThrow(from(User), { name: "Cid" }),
         NoResultsError,
       );
+      const born = await insertUser({
+        email: "cy@example.com",
+        birthday: "1990-02-03",
+      });
+      const byDates = await Repo.getBy(from(User), {
+        birthday: "1990-02-03",
+        inserted_at: born.inserted_at,
+      });
+      assert.equal(byDates?.id, born.id);
       await assert.rejects(
         Repo.get(from("repo_users").selectAll() as never, 1),
         /Repo.get expects a schema or a from\(Schema\) query/,
@@ -1162,11 +1171,47 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       assert.ok(!(await Repo.insert(duplicate(), { savepoint: true })).ok);
     });
 
+    test("a write that throws in a savepoint leaves the transaction usable", async () => {
+      const ann = await insertUser();
+      const result = await Repo.transact(async (tx) => {
+        const undeclared = userChangeset(User.new(), { email: ann.email });
+        await assert.rejects(
+          tx.insertOrThrow(undeclared, { savepoint: true }),
+          ConstraintError,
+        );
+        const bob = await tx.insertOrThrow(
+          userChangeset(User.new(), { email: "bob@example.com" }),
+        );
+        await tx.deleteOrThrow(bob);
+        const gone = change(bob, { name: "x" });
+        await assert.rejects(
+          tx.update(gone, { savepoint: true }),
+          StaleEntryError,
+        );
+        await assert.rejects(
+          tx.delete(gone, { savepoint: true }),
+          StaleEntryError,
+        );
+        return { ok: true, value: (await tx.all(User)).length } as const;
+      });
+      assert.deepEqual(result, { ok: true, value: 1 });
+    });
+
     test("a failed write on the test sandbox leaves it usable", async () => {
       const sandboxed = await checkout(Repo);
       try {
         await sandboxed.repo.insertOrThrow(duplicate());
         assert.ok(!(await sandboxed.repo.insert(duplicate())).ok);
+        assert.equal((await sandboxed.repo.all(User)).length, 1);
+        await assert.rejects(
+          sandboxed.repo.transact(async (tx) => {
+            assert.ok(!(await tx.insert(duplicate())).ok);
+            await tx.all(User);
+            return { ok: true };
+          }),
+          /current transaction is aborted/,
+          "a transaction of the code under test aborts as in production",
+        );
         assert.equal((await sandboxed.repo.all(User)).length, 1);
       } finally {
         await sandboxed.checkin();

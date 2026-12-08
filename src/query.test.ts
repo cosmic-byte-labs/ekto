@@ -548,6 +548,19 @@ function suite(
         from(User, { preload: "posts" }).where("email", "=", "ann@x"),
       );
       assert.equal(none.posts.length, 2);
+      const got = await repo.get(from(User, { preload: "posts" }), none.id);
+      type _got = Expect<Equal<typeof got, (typeof viaPreload)[number] | null>>;
+      assert.equal(got?.posts.length, 2);
+      const by = await repo
+        .getByOrThrow(from(User, { preload: "posts" }), {
+          email: "bob@x",
+          // @ts-expect-error clauses are fields, not associations
+          posts: undefined,
+        })
+        .catch(String);
+      assert.match(String(by), /posts/);
+      // @ts-expect-error not a from(Schema) query
+      await assert.rejects(repo.get(from("users").selectAll(), 1), TypeError);
       assert.equal(
         await repo.one(
           from(User, { preload: "posts" }).where("email", "=", "none"),

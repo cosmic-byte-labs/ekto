@@ -298,6 +298,14 @@ export type ResultOf<Q> =
       : RowOf<Q>;
 type IsAny<T> = 0 extends 1 & T ? true : false;
 
+/** A `from(Schema)` query, as `Repo.get` and `Repo.getBy` take it. */
+export type SchemaQueryOf = Compilable<SchemaRow<AnySchema, unknown>>;
+/** The schema of a `from(Schema)` query. */
+export type QuerySchema<Q> =
+  Q extends Compilable<SchemaRow<infer S extends AnySchema, unknown>>
+    ? S
+    : never;
+
 /** A compiled query, with the schema and preloads of a `from(Schema)` query. */
 type Compiled = {
   compiled: CompiledQuery;
@@ -484,13 +492,13 @@ export interface Repo<DB = any> {
    * preloads and its lock: `tx.get(from(Task).forUpdate(), id)`.
    */
   get<S extends AnySchema>(schema: S, id: unknown): Promise<Infer<S> | null>;
-  get<Q extends Query>(
+  get<Q extends SchemaQueryOf>(
     query: Q & CheckSelection<Q>,
     id: unknown,
   ): Promise<ResultOf<Q> | null>;
   /** Like `get`, but throws `NoResultsError` when there is no such record. */
   getOrThrow<S extends AnySchema>(schema: S, id: unknown): Promise<Infer<S>>;
-  getOrThrow<Q extends Query>(
+  getOrThrow<Q extends SchemaQueryOf>(
     query: Q & CheckSelection<Q>,
     id: unknown,
   ): Promise<ResultOf<Q>>;
@@ -504,18 +512,18 @@ export interface Repo<DB = any> {
     schema: S,
     clauses: Readonly<Partial<Infer<S>>>,
   ): Promise<Infer<S> | null>;
-  getBy<Q extends Query>(
+  getBy<Q extends SchemaQueryOf>(
     query: Q & CheckSelection<Q>,
-    clauses: Readonly<Partial<ResultOf<Q>>>,
+    clauses: Readonly<Partial<Infer<QuerySchema<Q>>>>,
   ): Promise<ResultOf<Q> | null>;
   /** Like `getBy`, but throws `NoResultsError` when no record matches. */
   getByOrThrow<S extends AnySchema>(
     schema: S,
     clauses: Readonly<Partial<Infer<S>>>,
   ): Promise<Infer<S>>;
-  getByOrThrow<Q extends Query>(
+  getByOrThrow<Q extends SchemaQueryOf>(
     query: Q & CheckSelection<Q>,
-    clauses: Readonly<Partial<ResultOf<Q>>>,
+    clauses: Readonly<Partial<Infer<QuerySchema<Q>>>>,
   ): Promise<ResultOf<Q>>;
 
   /**
@@ -1668,7 +1676,8 @@ function bind<DB>(
     const { schema } = of;
     // biome-ignore lint/suspicious/noExplicitAny: a query of any table
     let narrowed = query as SelectQueryBuilder<any, any, any>;
-    for (const [field, value] of getByFilters(schema, clauses(schema)))
+    const filters = getByFilters(schema, clauses(schema));
+    for (const [field, value] of dumpFields("query", schema, filters))
       narrowed = narrowed.where(`${schema.source}.${field}`, "=", value);
     return oneRow(fn, [narrowed]);
   }

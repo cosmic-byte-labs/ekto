@@ -317,6 +317,18 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       assert.equal(result.changeset.errors[0]?.field, "age");
     });
 
+    test("get and getBy on a query dump their values", async () => {
+      const { from } = queries<DB>();
+      const admin = await insertUser({ admin: true, birthday: "1990-05-01" });
+      const found = await Repo.getBy(from(User), {
+        admin: true,
+        birthday: "1990-05-01",
+        inserted_at: admin.inserted_at,
+      });
+      assert.equal(found?.id, admin.id);
+      assert.equal((await Repo.get(from(User), admin.id))?.admin, true);
+    });
+
     test("takes the savepoint option, which it does not need", async () => {
       const user = await insertUser();
       const result = await Repo.transact(async (tx) => {
