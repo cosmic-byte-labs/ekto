@@ -94,6 +94,7 @@ A transaction inside another is a savepoint and has the outer one's mode. Asking
 inside a `deferred` transaction throws, as the outer transaction has begun and can no longer take
 the lock first: give the mode to the outermost `transact`. In the
 [test sandbox](../testing/testing-with-ekto.md), where every transaction of the code under test is
-a savepoint, the mode is accepted and changes nothing.
+a savepoint, the same rule holds and no transaction is begun.
 
-PostgreSQL has no such modes and ignores the option, so the same code runs on both.
+PostgreSQL has no such modes and ignores the option: the same code runs there, but its
+transactions still overlap, so a check followed by a write needs a row lock or a constraint.

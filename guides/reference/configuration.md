@@ -72,5 +72,6 @@ const repo = createRepo<DB>({
 | `onQuery`       |                             | Called after every query with its SQL, params, duration and any error. |
 
 When every checkout in a `queueInterval` waits longer than `queueTarget`, requests waiting more than
-twice `queueTarget` fail with a `ConnectionError` instead of queueing on. `repo.config` returns the
-configuration with its defaults.
+twice `queueTarget` fail with a `ConnectionError` instead of queueing on. On SQLite, queries wait
+their turn for the one connection without this limit. `repo.config` returns the configuration with
+its defaults.

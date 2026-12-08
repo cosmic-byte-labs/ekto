@@ -508,8 +508,34 @@ describe("SQLite transaction modes", () => {
       );
     });
 
+  test("a transaction waiting for the connection begins in its own mode", async () => {
+    const repo = repoWith();
+    const othersCanWrite = async () => {
+      await pause(10);
+      try {
+        await sqliteDb.exec(
+          "PRAGMA busy_timeout = 0; UPDATE users SET age = 1",
+        );
+        return { ok: true, value: true } as const;
+      } catch {
+        return { ok: true, value: false } as const;
+      }
+    };
+    const results = await Promise.all([
+      repo.transact(othersCanWrite),
+      repo.transact(othersCanWrite, { mode: "immediate" }),
+      repo.transact(othersCanWrite),
+      repo.kysely.transaction().execute(othersCanWrite),
+    ]);
+    assert.deepEqual(
+      results.map((r) => r.value),
+      [true, false, true, true],
+    );
+  });
+
   // Two Repos on one file, as two processes are: within one Repo, Kysely
-  // gives out one SQLite connection at a time.
+  // gives out one SQLite connection at a time. Only with sqlite3: node:sqlite
+  // would wait for the other's lock on the event loop's thread.
   test("deferred transactions that read and then write fail when they overlap", async () => {
     const results = await Promise.allSettled([
       repoWith().transact(claim("a@example.com", 1)),
@@ -562,6 +588,14 @@ describe("SQLite transaction modes", () => {
         mode: "immediate",
       });
       assert.ok(result.ok);
+      await assert.rejects(
+        sandboxed.repo.transact(
+          async (tx) =>
+            tx.transact(async () => ({ ok: true }), { mode: "immediate" }),
+          { mode: "deferred" },
+        ),
+        /cannot start an "immediate" transaction inside a "deferred" one/,
+      );
     } finally {
       await sandboxed.checkin();
     }
@@ -570,10 +604,7 @@ describe("SQLite transaction modes", () => {
 
   test("rejects a mode it does not know", async () => {
     assert.throws(
-      () =>
-        repoWith({ transactionMode: "exclusive" as "immediate" })
-          .kysely.selectFrom("users")
-          .compile(),
+      () => repoWith({ transactionMode: "exclusive" as "immediate" }),
       /unknown transaction mode "exclusive"/,
     );
     await assert.rejects(

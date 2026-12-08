@@ -754,6 +754,8 @@ type ApplyResult =
  * gave the calling process.
  */
 export function createRepo<DB>(options: RepoConfig): Repo<DB> {
+  if (options.transactionMode !== undefined)
+    checkTransactionMode(options.transactionMode);
   const config: ResolvedRepoConfig = Object.freeze({
     ...options,
     poolSize: options.poolSize ?? options.adapter.defaultPoolSize,
