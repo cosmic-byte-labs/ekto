@@ -62,7 +62,7 @@ const repo = createRepo<DB>({
 
 | Option          | Default                     | Meaning                                                                |
 | --------------- | --------------------------- | ---------------------------------------------------------------------- |
-| `poolSize`      | 10 (PostgreSQL), 5 (SQLite) | Connections the Repo keeps; 1 with SQLite's `node:sqlite` driver.      |
+| `poolSize`      | 10 (PostgreSQL), 1 (SQLite) | Connections the Repo keeps.                                            |
 | `queueTarget`   | 50                          | How long a query should wait for a connection, in ms.                  |
 | `queueInterval` | 2000                        | The window `queueTarget` is checked in, in ms.                         |
 | `idleInterval`  | 1000                        | How often idle connections are pinged, in ms.                          |
