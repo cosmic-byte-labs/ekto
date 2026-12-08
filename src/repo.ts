@@ -637,6 +637,8 @@ export interface Repo<DB = any> {
    * or null (Ecto's `Repo.preload/3`), with one query per association.
    * Returns copies with the associations set; associations already loaded
    * are kept unless `force` is set, and their nested preloads still run.
+   * Outside a transaction the queries of sibling associations run
+   * concurrently, unless `inParallel` is false.
    *
    * ```ts
    * const post = await repo.getOrThrow(Post, id);

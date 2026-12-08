@@ -636,7 +636,9 @@ A preload spec is an association name, an array of specs, or an object whose val
 a nested spec, a function refining the query, or `[refine, nested]`. A query's preloads run when
 `repo.all`, `one` or `oneOrThrow` loads its records, after the query and in its transaction, and
 are kept as the query is refined. `repo.preload` keeps associations already loaded unless
-`{ force: true }` is passed. `repo.assoc(user, "posts")` returns the query of
+`{ force: true }` is passed. The queries of sibling associations run concurrently outside a
+transaction; `{ inParallel: false }` runs them one after another, on one connection at a time.
+`repo.assoc(user, "posts")` returns the query of
 the associated records, a `from(Post)` query to refine and run:
 `repo.all(repo.assoc(user, "posts").orderBy("id"))` loads posts.
 

@@ -45,6 +45,20 @@ export interface PreloadContext {
 export interface PreloadOptions {
   /** Reload associations that are already loaded (Ecto's `:force`). */
   readonly force?: boolean;
+  /**
+   * Whether the queries of sibling associations run concurrently, each on
+   * its own connection of the pool (Ecto's `:in_parallel`). Defaults to
+   * true. In a transaction they run one after another whatever is given,
+   * as a transaction has one connection. Pass false to keep a preload of
+   * many associations from taking several connections at once.
+   */
+  readonly inParallel?: boolean;
+}
+
+/** The options of a preload, resolved. */
+interface Mode {
+  readonly force: boolean;
+  readonly parallel: boolean;
 }
 
 type Row = Readonly<Record<string, unknown>>;
@@ -68,16 +82,19 @@ export async function preload(
 ): Promise<unknown> {
   if (input === null || input === undefined) return input;
   const preloads = normalize(spec, spec, new Map());
-  const force = options.force ?? false;
+  const mode: Mode = {
+    force: options.force ?? false,
+    parallel: options.inParallel ?? true,
+  };
   if (Array.isArray(input)) {
-    return preloadEach(context, input, preloads, force);
+    return preloadEach(context, input, preloads, mode);
   }
   if (typeof input !== "object") {
     throw new TypeError(
       `Repo.preload expects a record, a list of records or null, got: ${inspect(input)}`,
     );
   }
-  const [record] = await preloadEach(context, [input], preloads, force);
+  const [record] = await preloadEach(context, [input], preloads, mode);
   return record;
 }
 
@@ -152,7 +169,7 @@ async function preloadEach(
   context: PreloadContext,
   records: readonly unknown[],
   preloads: Preloads,
-  force: boolean,
+  mode: Mode,
 ): Promise<unknown[]> {
   const sample = records.find(
     (record) => record !== null && record !== undefined,
@@ -173,7 +190,7 @@ async function preloadEach(
   }
 
   // As Ecto's `maybe_pmap`, the associations load concurrently (each with
-  // its nested preloads) unless in a transaction.
+  // its nested preloads) unless in a transaction or told not to.
   const load = async ([name, { query, nested }]: [
     string,
     { query: Refine | undefined; nested: Preloads },
@@ -186,12 +203,12 @@ async function preloadEach(
         owners,
         query,
         nested,
-        force,
+        mode,
       ),
     ] as const;
   const entries = [...preloads];
   const results: (readonly [string, (owner: Rec) => unknown])[] = [];
-  if (context.parallel && entries.length > 1) {
+  if (context.parallel && mode.parallel && entries.length > 1) {
     results.push(...(await Promise.all(entries.map(load))));
   } else {
     for (const entry of entries) results.push(await load(entry));
@@ -217,14 +234,14 @@ async function preloadAssociation(
   owners: readonly Rec[],
   query: Refine | undefined,
   nested: Preloads,
-  force: boolean,
+  mode: Mode,
 ): Promise<(owner: Rec) => unknown> {
   const { name, cardinality, ownerKey } = reflection;
   const many = cardinality === "many";
 
   // Already loaded associations are kept (unless forced), but still get the
   // nested preloads.
-  const isLoaded = (owner: Rec) => !force && Object.hasOwn(owner, name);
+  const isLoaded = (owner: Rec) => !mode.force && Object.hasOwn(owner, name);
   const ids: unknown[] = [];
   const seen = new Set<unknown>();
   const children: unknown[] = [];
@@ -251,7 +268,7 @@ async function preloadAssociation(
   // Nested preloads run once over all related records, loaded and fetched.
   const preloaded = new Map<unknown, unknown>();
   if (nested.size > 0 && children.length > 0) {
-    const results = await preloadEach(context, children, nested, force);
+    const results = await preloadEach(context, children, nested, mode);
     for (const [i, child] of children.entries()) {
       preloaded.set(child, results[i]);
     }

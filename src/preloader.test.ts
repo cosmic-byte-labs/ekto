@@ -526,7 +526,7 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
     ]);
   });
 
-  test("loads sibling associations concurrently, except in a transaction", async () => {
+  test("loads sibling associations concurrently, except in a transaction or with inParallel: false", async () => {
     // Each query waits 300ms in the database.
     const slow = { posts: sleepy, profile: sleepy };
     const timed = async (fn: () => Promise<unknown>) => {
@@ -544,6 +544,13 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
       }),
     );
     assert.ok(inTx >= 600, `ran in turn in a transaction (${inTx}ms)`);
+    const inTurn = await timed(() =>
+      Repo.preload(user, slow, { inParallel: false }),
+    );
+    assert.ok(
+      inTurn >= 600,
+      `ran in turn with inParallel: false (${inTurn}ms)`,
+    );
   });
 
   test("works in a transaction", async () => {
