@@ -2138,7 +2138,7 @@ function bind<DB>(
     maxParameters: adapter.maxParameters,
     rows: async (query, source) =>
       (await executor.execute(compileRead(query, "preload"), source)).rows,
-    loadRow,
+    loadRow: loadSelected,
     loadField,
     param: (schema, field, value) =>
       dumpFields("query", schema, [

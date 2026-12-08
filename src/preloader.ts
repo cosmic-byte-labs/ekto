@@ -31,7 +31,10 @@ export interface PreloadContext {
   readonly maxParameters: number | undefined;
   /** Runs a read query and returns the raw rows. */
   rows(query: AnyQuery, source: string): Promise<readonly Row[]>;
-  /** Loads a row as a record, checking that no column is missing. */
+  /**
+   * Loads a row as a record, checking that no column is missing, and sets
+   * the virtual fields the row has a column for.
+   */
   loadRow(schema: AnySchema, row: Row): object;
   /** Loads a raw column value with the type of a schema's field. */
   loadField(schema: AnySchema, field: string, raw: unknown): unknown;
@@ -347,8 +350,18 @@ function batches(
   return result;
 }
 
+/**
+ * The query a refinement receives: the persisted columns of the related
+ * schema, qualified with its table, as `from(Related)` selects them. It is
+ * a query of the Repo's database, not a `from(Related)` query: it may
+ * select columns that are not fields, as the owner key of a many-to-many
+ * preload is.
+ */
 function baseQuery(context: PreloadContext, related: AnySchema): AnyQuery {
-  return context.db.selectFrom(related.source).selectAll(related.source);
+  const table = related.source;
+  return context.db
+    .selectFrom(table)
+    .select(related.persistedFields.map((field) => `${table}.${field}`));
 }
 
 /**

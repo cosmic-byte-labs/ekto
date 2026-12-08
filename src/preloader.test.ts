@@ -66,6 +66,98 @@ class Comment extends schema("pl_comments", {
 const Profile = schema("pl_profiles", { id: t.id(), user_id: t.integer() });
 const Tag = schema("pl_tags", { id: t.id(), name: t.string() });
 
+/** Posts and tags with virtual fields, which a preload query may select. */
+const Scored = schema("pl_posts", {
+  id: t.id(),
+  title: t.string(),
+  author_id: t.integer({ nullable: true }),
+  shout: t.string({ virtual: true }),
+  first: t.boolean({ virtual: true }),
+});
+const Marked = schema("pl_tags", {
+  id: t.id(),
+  name: t.string(),
+  first: t.boolean({ virtual: true }),
+});
+
+class Author extends schema("pl_users", { id: t.id(), email: t.string() }) {
+  static associations = {
+    posts: hasMany(() => Scored, { foreignKey: "author_id" }),
+  };
+}
+
+class Tagged extends schema("pl_posts", { id: t.id(), title: t.string() }) {
+  static associations = {
+    tags: manyToMany(() => Marked, {
+      joinThrough: "pl_posts_tags",
+      joinKeys: { post_id: "id", tag_id: "id" },
+    }),
+  };
+}
+
+/**
+ * A preload query sets the virtual fields it selects, loaded with their
+ * types (SQLite gives 0 and 1 for a boolean), for the given Repo.
+ */
+async function setsVirtualFields(
+  Repo: Repo<DB>,
+  queries: QueryEvent[],
+): Promise<void> {
+  const authors = await Repo.all(
+    Author,
+    Repo.kysely.selectFrom("pl_users").selectAll().orderBy("id").limit(1),
+  );
+  queries.length = 0;
+  const [author] = await Repo.preload(authors, {
+    posts: (q) =>
+      q
+        .select((eb) => [
+          eb.fn<string>("upper", ["title"]).as("shout"),
+          sql<boolean>`pl_posts.id = 1`.as("first"),
+        ])
+        .orderBy("pl_posts.id"),
+  });
+  assert.equal(author?.posts[0]?.first, true);
+  assert.deepEqual(
+    author?.posts.map((post) => [post.shout, post.first]),
+    author?.posts.map((post) => [post.title.toUpperCase(), post.id === 1]),
+  );
+  assert.match(
+    queries[0]?.sql ?? "",
+    /^select "pl_posts"\."id", "pl_posts"\."title", "pl_posts"\."author_id", /,
+    "the query selects the schema's persisted fields, not *",
+  );
+
+  const [post] = await Repo.preload(
+    await Repo.all(
+      Tagged,
+      Repo.kysely
+        .selectFrom("pl_posts")
+        .select(["id", "title"])
+        .orderBy("id")
+        .limit(1),
+    ),
+    {
+      tags: (q) =>
+        q
+          .select(sql<boolean>`pl_tags.id = 1`.as("first"))
+          .orderBy("pl_tags.id"),
+    },
+  );
+  assert.equal(post?.tags[0]?.first, true, "many to many");
+  assert.deepEqual(
+    post?.tags.map((tag) => tag.first),
+    post?.tags.map((tag) => tag.id === 1),
+  );
+
+  const [plain] = await Repo.preload(authors, "posts");
+  assert.equal(
+    plain?.posts[0]?.shout,
+    null,
+    "a virtual field the query does not select keeps its default",
+  );
+}
+
 type DB = KyselyDB<
   [typeof User, typeof Post, typeof Comment, typeof Profile, typeof Tag]
 >;
@@ -357,6 +449,10 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
     assert.match(queries[1]?.sql ?? "", /order by "id" desc/);
   });
 
+  test("a refined query sets the virtual fields it selects", async () => {
+    await setsVirtualFields(Repo, queries);
+  });
+
   test("a refined query must keep every column", async () => {
     await assert.rejects(
       Repo.preload(await users(), {
@@ -646,6 +742,15 @@ describe("Repo.preload on SQLite", () => {
         queries[0]?.sql ?? "",
         /"author_id" in \(\?, \?, \?, \?, \?, \?, \?\)$/,
       );
+    } finally {
+      await Repo.stop();
+    }
+  });
+
+  test("a refined query sets the virtual fields it selects", async () => {
+    const { Repo, queries } = await connect();
+    try {
+      await setsVirtualFields(Repo, queries);
     } finally {
       await Repo.stop();
     }

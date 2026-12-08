@@ -640,6 +640,10 @@ are kept as the query is refined. `repo.preload` keeps associations already load
 the associated records, a `from(Post)` query to refine and run:
 `repo.all(repo.assoc(user, "posts").orderBy("id"))` loads posts.
 
+The query a refinement receives selects the columns of the related schema's fields, as
+`from(Schema)` does. A column it selects under the name of a virtual field sets that field,
+loaded with the field's type.
+
 The query of an association filters by the keys of all the records. On PostgreSQL several keys
 are one array parameter, `"author_id" = ANY($1)`, as in Ecto: the SQL is the same for any number
 of keys. On SQLite they are an `IN` list, and a preload of more keys than a statement takes

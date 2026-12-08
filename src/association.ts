@@ -440,7 +440,10 @@ type TableOf<DB, R> = R extends AnySchema
   ? R["source"] & keyof DB & string
   : never;
 
-/** The query a preload refinement receives: all columns of the related table. */
+/**
+ * The query a preload refinement receives: the columns of the related
+ * schema's persisted fields, as `from(Related)` selects them.
+ */
 export type PreloadQuery<DB, R> = SelectQueryBuilder<
   DB,
   TableOf<DB, R>,
@@ -449,7 +452,15 @@ export type PreloadQuery<DB, R> = SelectQueryBuilder<
 
 /**
  * Refines a preload query, e.g. to order or filter the related records
- * (Ecto's preload query). It must keep all columns of the related table.
+ * (Ecto's preload query). It must keep the columns of the related schema's
+ * fields. A column it selects under the name of a virtual field sets the
+ * field, loaded with its type, as in a `from(Schema)` query:
+ *
+ * ```ts
+ * repo.preload(users, {
+ *   posts: (q) => q.select((eb) => eb.fn("upper", ["title"]).as("shout")),
+ * });
+ * ```
  */
 export type PreloadRefine<DB, R> = (
   query: PreloadQuery<DB, R>,
