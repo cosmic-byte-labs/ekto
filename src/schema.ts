@@ -315,11 +315,11 @@ export const t = {
   array: <
     T,
     P extends PrimitiveType,
-    const O extends FieldOptions<T[]> = Record<never, never>,
+    const O extends FieldOptions<(T | null)[]> = Record<never, never>,
   >(
     of: ElementType<T, P>,
     options?: O & FieldConflicts<O>,
-  ): Field<T[], readonly ["array", P], FieldFlagsOf<O>> =>
+  ): Field<(T | null)[], readonly ["array", P], FieldFlagsOf<O>> =>
     field(types.array(elementType(of)), options),
   /** One of `values`: `t.enum(["draft", "published"], { default: "draft" })`. */
   enum: <

@@ -273,8 +273,22 @@ describe("array", () => {
   test("casts every element", () => {
     assert.deepEqual(castOk(array(integer), ["1", 2]), [1, 2]);
     castFails(array(integer), ["1", "x"]);
-    castFails(array(integer), [null]);
     castFails(array(integer), "1");
+  });
+
+  test("keeps null elements, as Ecto", () => {
+    assert.deepEqual(castOk(array(integer), [null, "1"]), [null, 1]);
+    assert.deepEqual(array(integer).load([null, 1]), {
+      ok: true,
+      value: [null, 1],
+    });
+    assert.deepEqual(array(integer).dump([1, null]), {
+      ok: true,
+      value: [1, null],
+    });
+    assert.deepEqual(castOk(array(enumOf(["a"])), [null, "a"]), [null, "a"]);
+    assert.ok(equalValues(array(integer), [null, 1], [null, 1]));
+    assert.ok(!equalValues(array(integer), [null, 1], [1, 1]));
   });
 
   test("reports the primitive type as Ecto's {:array, type}", () => {

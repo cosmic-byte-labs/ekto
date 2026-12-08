@@ -105,6 +105,12 @@ describe("cast", () => {
     assert.deepEqual(cs.changes, {});
   });
 
+  test("keeps null elements of an array and drops empty ones, as Ecto", () => {
+    const cs = cast(User.new(), { tags: [null, " a", ""] }, ["tags"]);
+    assert.equal(cs.valid, true);
+    assert.deepEqual(cs.changes, { tags: [null, " a"] });
+  });
+
   test("names the allowed values of an enum it cannot cast", () => {
     const cs = cast(User.new(), { role: "owner" }, ["role"]);
     assert.deepEqual(errorsOf(cs), [

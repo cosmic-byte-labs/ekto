@@ -43,7 +43,7 @@ describe("schema types", () => {
           name: string | null;
           age: number | null;
           role: "admin" | "member";
-          tags: string[];
+          tags: (string | null)[];
           password: string | null;
           remember: boolean;
           password_hash: string;
@@ -62,7 +62,7 @@ describe("schema types", () => {
           name: string | null;
           age: number | null;
           role: "admin" | "member";
-          tags: string[];
+          tags: (string | null)[];
           password: string | null;
           remember: boolean;
           password_hash: string | null;
@@ -189,7 +189,7 @@ describe("field options", () => {
       Expect<Equal<R["a"], string>>,
       Expect<Equal<R["b"], string | null>>,
       Expect<Equal<R["c"], "x" | "y">>,
-      Expect<Equal<R["d"], number[]>>,
+      Expect<Equal<R["d"], (number | null)[]>>,
       Expect<Equal<R["e"], boolean | null>>,
       Expect<Equal<N["a"], string | null>>,
       Expect<Equal<N["c"], "x" | "y">>,

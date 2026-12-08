@@ -138,6 +138,15 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
     );
 
   describe("insert", () => {
+    test("stores and loads null elements of an array", async () => {
+      const user = await insertUser({ tags: [null, "a"] });
+      assert.deepEqual(user.tags, [null, "a"]);
+      assert.deepEqual((await Repo.getOrThrow(User, user.id)).tags, [
+        null,
+        "a",
+      ]);
+    });
+
     test("inserts the changes and generated values and reads back the id", async () => {
       const result = await Repo.insert(
         userChangeset(User.new(), {

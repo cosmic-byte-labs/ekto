@@ -661,7 +661,7 @@ export const utcDatetimeMsec: Type<Date, "utcDatetimeMsec"> = {
 
 /** The type returned by `array`; `of` is the element type. */
 export interface ArrayType<T, P extends PrimitiveType = PrimitiveType>
-  extends Type<T[], readonly ["array", P]> {
+  extends Type<(T | null)[], readonly ["array", P]> {
   readonly of: Type<T, P>;
 }
 
@@ -671,17 +671,20 @@ export function array<T, P extends PrimitiveType>(
 ): ArrayType<T, P> {
   const each =
     (fn: (value: unknown) => CastResult<unknown>) =>
-    (value: unknown): CastResult<T[]> => {
+    (value: unknown): CastResult<(T | null)[]> => {
       if (!Array.isArray(value)) return error();
       const out: unknown[] = [];
       for (const item of value) {
-        // As in Ecto, `null` elements are passed to the inner type, which
-        // rejects them unless it accepts them.
+        // As in Ecto, `null` elements are kept.
+        if (isNil(item)) {
+          out.push(null);
+          continue;
+        }
         const result = fn(item);
         if (!result.ok) return result;
         out.push(result.value);
       }
-      return ok(out as T[]);
+      return ok(out as (T | null)[]);
     };
   return {
     type: ["array", of.type] as const,
@@ -691,7 +694,7 @@ export function array<T, P extends PrimitiveType>(
     dump: each((v) => of.dump(v)),
     equal: (a, b) =>
       a.length === b.length &&
-      a.every((item, i) => equalValues(of, item, b[i] as T)),
+      a.every((item, i) => equalValues(of, item, b[i] ?? null)),
   };
 }
 
