@@ -18,9 +18,10 @@ ekto is a data layer for TypeScript and Node, on PostgreSQL and SQLite. It is mo
 [Ecto](https://hexdocs.pm/ecto), the library Elixir applications use to talk to their database,
 and it is built on [Kysely](https://kysely.dev), so every query is typed SQL.
 
-It is not an ORM in the usual sense. Records are plain objects, not instances that know how to
-save themselves. Nothing is loaded lazily. One object, the Repo, is the only thing that talks to
-the database, so when you read a function you can see whether it does.
+What it adds to a query builder is the rest of the work: taking input you cannot trust and
+turning it into either a saved record or a list of errors per field, loading related records,
+running steps in one transaction, and tests that leave no data behind. Records are plain
+objects, and one object, the Repo, is the only thing that talks to the database.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pieces-dark.svg">
@@ -28,53 +29,6 @@ the database, so when you read a function you can see whether it does.
 </picture>
 
 ## Why ekto
-
-### No hidden queries
-
-Here is a page that lists users and their posts, written with a typical ORM:
-
-<!-- no-check -->
-```ts
-const users = await User.findAll(); // 1 query
-
-for (const user of users) {
-  const posts = await user.posts; // 1 more query, for every user
-  render(user, posts);
-}
-```
-
-It looks fine and it works. With three users in development it runs 4 queries. With a thousand
-users in production it runs 1,001, one after another, and the page takes seconds. Nothing in
-the code changed, and no line in it says "query the database a thousand times": `user.posts`
-looks like reading a property. This is the most common performance problem in applications
-that use an ORM. It has a name, the N+1 problem, and a whole family of linters and monitoring
-tools exists to find it.
-
-In ekto you cannot write that loop. A user is a plain object, and it has no `posts` unless you
-asked for them. So you ask, once, up front:
-
-```ts
-const users = await repo.all(from(User, { preload: "posts" })); // 2 queries
-
-for (const user of users) {
-  render(user, user.posts); // an array, already there
-}
-```
-
-That is two queries, one for the users and one for the posts of all of them, and it is two
-whether there are three users or a thousand. Ask for the comments on those posts as well,
-`{ posts: "comments" }`, and it is three.
-
-The same holds everywhere. Reading a record's fields never touches the database, and neither
-does anything else that does not go through the Repo:
-
-```ts
-const user = await repo.getOrThrow(User, 1); // a query
-const posts = await repo.all(repo.assoc(user, "posts")); // a query
-user.name.toUpperCase(); // not a query, ever
-```
-
-When you read a function, you can see whether it talks to the database.
 
 ### Bad input is a value, not an exception
 
@@ -105,11 +59,26 @@ if (!result.ok) {
 Two things are worth noticing. The write returns a result and does not throw for invalid input, so
 the unhappy path is ordinary code and not a `catch` block. And "has already been taken" did not
 come from a validation: it came from the unique index in the database, the only place that can
-really know. ekto turns that constraint violation into an error on the `email` field, next to
-the others, ready to show beside the form.
+really know. Elsewhere that arrives as a thrown database error, and you catch it, compare its
+code and work out which field it was about. ekto turns it into an error on the `email` field,
+next to the others, ready to show beside the form.
 
 Validations can also be any [Standard Schema](https://standardschema.dev) validator, so the Zod,
 Valibot or ArkType schemas you already have still work.
+
+### Tests that clean up after themselves
+
+One line makes every test run inside a transaction that is rolled back when the test ends. The
+code under test keeps using its Repo and needs no changes, and there are no tables to truncate:
+
+```ts
+sandbox(repo);
+
+test("creates a user", async () => {
+  await createUser({ email: "ann@example.com" });
+  assert.equal((await repo.all(User)).length, 1);
+}); // the user is gone again
+```
 
 ### Queries are SQL you already know
 
@@ -134,6 +103,32 @@ const count = await repo.aggregate(published, "count");
 ```
 
 When a query builder is in the way, there is a `sql` tag that binds every value as a parameter.
+
+### Records are plain data
+
+A record is a plain object with the fields of its row, and nothing else. It has no `save()`, it
+is not attached to a connection, and reading it never runs a query. Every read and every write
+is a call on the Repo, so when you read a function you can see whether it talks to the database:
+
+```ts
+const user = await repo.getOrThrow(User, 1); // a query
+const posts = await repo.all(repo.assoc(user, "posts")); // a query
+user.name.toUpperCase(); // not a query, ever
+```
+
+Related records are loaded when you ask for them, for all the records at once: one query for
+the users, one for all their posts, however many users there are. So a preload never turns
+into the N+1 problem, where a list of a thousand users becomes a thousand and one queries
+because each user's posts are fetched separately.
+
+```ts
+const users = await repo.all(from(User, { preload: "posts" }));
+users[0]?.posts; // Post[], and a type error if you had not asked
+```
+
+Preloads compose like the rest of a query. A function that builds a query can add the
+associations it needs, another can add more, and an association can also be loaded from a join
+when you want to filter or order by it.
 
 ### Your types come from your code
 
@@ -168,20 +163,6 @@ const result = await repo.transact(
 if (!result.ok) result.step; // "user" or "project"; nothing was written
 ```
 
-### Tests that clean up after themselves
-
-One line makes every test run inside a transaction that is rolled back when the test ends. The
-code under test keeps using its Repo and needs no changes, and there are no tables to truncate:
-
-```ts
-sandbox(repo);
-
-test("creates a user", async () => {
-  await createUser({ email: "ann@example.com" });
-  assert.equal((await repo.all(User)).length, 1);
-}); // the user is gone again
-```
-
 ### And the rest of what an application needs
 
 Migrations with an `ekto` command that generates, runs and rolls them back, with guides on
@@ -190,20 +171,20 @@ connection pool the Repo owns. All of it is in the [documentation](#documentatio
 
 ## How it compares
 
-**ORMs with live objects** (records that load their relations when touched and save
-themselves) are quick to start with, and the cost comes later: queries you did not write, in
-places you would not look. ekto asks you to be explicit up front, and in return the code says
-what it does.
+**Query builders**, Kysely and Drizzle among them, give you typed SQL, and some load related
+rows too. What is left is the part every application then writes by hand: deciding which input
+may change what, validating it, reporting errors per field, turning constraint violations into
+those errors, grouping writes into one transaction, isolating tests. ekto is that part, on top
+of Kysely and not in place of it. You keep the query builder, and can always reach the Kysely
+instance underneath.
 
-**Query builders on their own**, Kysely among them, give you typed SQL and stop there. What is
-left is the part every application then writes by hand: checking input, reporting errors per
-field, mapping constraint violations, loading related records without N+1, grouping writes in a
-transaction, isolating tests. ekto is that part, on top of Kysely and not in place of it. You
-keep the query builder and can always reach the Kysely instance underneath.
+**Schema-first tools with a generated client**, such as Prisma, give excellent types from a
+schema file in their own language, and a query API of their own. ekto's schemas are TypeScript,
+the types are inferred as you type with nothing to generate, and queries are SQL-shaped, so
+what you know about SQL carries over.
 
-**Schema-first tools with a generated client** give excellent types from a schema file in their
-own language. ekto's schemas are TypeScript, the types are inferred as you type, and queries are
-SQL-shaped, with no second query API to learn.
+**Classic ORMs**, where a record saves itself and loads its relations when you touch them, are
+the model ekto leaves behind: records here are data, and the Repo does the work.
 
 ## Status
 
