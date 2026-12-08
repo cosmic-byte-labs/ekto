@@ -44,7 +44,7 @@ import {
 import { assocJoin, type DumpParam, resolveParams } from "./assoc-join.ts";
 import {
   type AssociationName,
-  association,
+  directAssociation,
   type PreloadedFields,
   type QueryPreloadSpec,
   type RelatedSchema,
@@ -643,7 +643,7 @@ function addAssocJoin(
     );
   }
   const { schema } = remembered;
-  const reflection = association(schema, name);
+  const reflection = directAssociation(schema, name, "join");
   const alias = options.as ?? reflection.related.source;
   if (alias === schema.source) {
     throw new TypeError(

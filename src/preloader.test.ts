@@ -11,7 +11,11 @@ import {
 } from "kysely";
 import type { QueryEvent } from "./adapter.ts";
 import {
+  association,
+  associations,
+  autoJoin,
   belongsTo,
+  buildAssoc,
   customPreload,
   hasMany,
   hasOne,
@@ -21,6 +25,7 @@ import {
 } from "./association.ts";
 import { type KyselyDB, postgres } from "./postgres/index.ts";
 import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
+import { joinAssoc, queries } from "./query.ts";
 import { createRepo, type Repo } from "./repo.ts";
 import {
   type AnyField,
@@ -133,6 +138,141 @@ class PickyPost extends schema("pl_posts", {
       preloadOrder: { name: "asc" },
     }),
   };
+}
+
+/** Associations through other associations, over the same tables. */
+class Reader extends schema("pl_users", { id: t.id(), email: t.string() }) {
+  static associations = {
+    posts: hasMany(() => Thread, {
+      foreignKey: "author_id",
+      preloadOrder: { id: "asc" },
+    }),
+    profile: hasOne(() => Profile, { foreignKey: "user_id" }),
+    comments: hasMany(() => Reply, { through: ["posts", "comments"] }),
+    tags: hasMany(() => Tag, { through: ["posts", "tags"] }),
+    // Through a through association, back to the users.
+    commented: hasMany(() => Reader, {
+      through: ["comments", "post", "author"],
+    }),
+    firstComment: hasOne(() => Reply, { through: ["posts", "comments"] }),
+  };
+}
+
+class Thread extends schema("pl_posts", {
+  id: t.id(),
+  title: t.string(),
+  author_id: t.integer({ nullable: true }),
+}) {
+  static associations = {
+    author: belongsTo(() => Reader),
+    comments: hasMany(() => Reply, {
+      foreignKey: "post_id",
+      preloadOrder: { id: "asc" },
+    }),
+    tags: manyToMany(() => Tag, {
+      joinThrough: "pl_posts_tags",
+      joinKeys: { post_id: "id", tag_id: "id" },
+      preloadOrder: { name: "asc" },
+    }),
+    profile: hasOne(() => Profile, { through: ["author", "profile"] }),
+  };
+}
+
+class Reply extends schema("pl_comments", {
+  id: t.id(),
+  body: t.string(),
+  post_id: t.integer(),
+}) {
+  static associations = {
+    post: belongsTo(() => Thread, { foreignKey: "post_id" }),
+    author: hasOne(() => Reader, { through: ["post", "author"] }),
+  };
+}
+
+/**
+ * Through associations are preloaded by the associations they go through,
+ * for the given Repo, with the data of the tests below.
+ */
+async function preloadsThrough(Repo: Repo<DB>, events: QueryEvent[]) {
+  const readers = await Repo.all(
+    Reader,
+    sql`SELECT * FROM pl_users ORDER BY id`,
+  );
+  events.length = 0;
+  const loaded = await Repo.preload(readers, ["comments", "tags"]);
+  // posts, their comments and their tags: the posts are loaded once.
+  assert.equal(events.length, 3);
+  const [ann, bob, cy] = loaded;
+  assert.deepEqual(
+    loaded.map((r) => r.comments.map((c) => c.body)),
+    [["c1", "c2"], ["c3"], []],
+  );
+  // Each record once, in the order it is reached.
+  assert.deepEqual(
+    loaded.map((r) => r.tags.map((t) => t.name)),
+    [["blue", "red"], ["blue"], []],
+  );
+  type _comments = Expect<
+    Equal<(typeof loaded)[number]["comments"], Infer<typeof Reply>[]>
+  >;
+  // The associations on the way are loaded too.
+  const posts = (ann as unknown as { posts: { comments: object[] }[] }).posts;
+  assert.deepEqual(
+    posts.map((p) => p.comments.length),
+    [2, 0],
+  );
+  assert.equal(posts[0]?.comments[0], ann?.comments[0]);
+  assert.equal(getMeta(ann?.comments[0] as object)?.schema, Reply);
+  assert.ok(cy);
+
+  // hasOne: the first record reached, or null; and belongsTo on the way.
+  const first = await Repo.preload(readers, "firstComment");
+  assert.deepEqual(
+    first.map((r) => r.firstComment?.body ?? null),
+    ["c1", "c3", null],
+  );
+  type _first = Expect<
+    Equal<(typeof first)[number]["firstComment"], Infer<typeof Reply> | null>
+  >;
+  const replies = await Repo.all(
+    Reply,
+    sql`SELECT * FROM pl_comments ORDER BY id`,
+  );
+  const authored = await Repo.preload(replies, "author");
+  assert.deepEqual(
+    authored.map((r) => r.author?.email),
+    ["ann@x", "ann@x", "bob@x"],
+  );
+
+  // Through a through association, with nested preloads at the end and a
+  // query of its own for an association on the way.
+  events.length = 0;
+  const deep = await Repo.preload(readers, {
+    commented: "profile",
+    posts: (q) => q.where("title", "!=", "a1"),
+  });
+  assert.deepEqual(
+    deep.map((r) => r.commented.map((u) => [u.email, u.profile?.user_id])),
+    [[], [["bob@x", bob?.id]], []],
+  );
+  // posts, comments, post, author, profile.
+  assert.equal(events.length, 5);
+  assert.deepEqual(
+    (deep as unknown as { comments: { body: string }[] }[]).map((r) =>
+      r.comments.map((c) => c.body),
+    ),
+    [[], ["c3"], []],
+    "the through association it goes through is set too, from the refined posts",
+  );
+
+  // In the preloads of a query.
+  const queried = await Repo.all(
+    queries<DB>().from(Reader, { preload: "tags" }).orderBy("pl_users.id"),
+  );
+  assert.deepEqual(
+    queried.map((r) => r.tags.length),
+    [2, 1, 0],
+  );
 }
 
 /**
@@ -508,6 +648,101 @@ describe("Repo.preload spec errors", () => {
   });
 });
 
+describe("through associations", () => {
+  const Repo = dummyRepo();
+  const reader = load(Reader, { id: 1, email: "a@x" });
+
+  test("are only preloaded, with the queries of their associations", async () => {
+    assert.throws(
+      () => Repo.assoc(reader, "comments"),
+      /cannot build a query of the association comments of pl_users, which goes through posts, comments: a through association is only preloaded/,
+    );
+    assert.throws(
+      () => buildAssoc(reader, "comments"),
+      /cannot build a record of the association comments/,
+    );
+    assert.throws(
+      () => queries<DB>().from(Reader).$call(joinAssoc("comments")),
+      /cannot join the association comments/,
+    );
+    assert.throws(
+      () =>
+        Repo.toSql(
+          queries<DB>().from(Reader, { preload: { comments: autoJoin() } }),
+        ),
+      /cannot preload with a join the association comments/,
+    );
+    await assert.rejects(
+      Repo.preload(reader, { comments: (q) => q }),
+      /cannot preload with a query of its own the association comments/,
+    );
+    await assert.rejects(
+      Repo.preload(reader, { comments: customPreload(async () => []) }),
+      /cannot preload with a loader of its own the association comments/,
+    );
+  });
+
+  test("reject options and paths that lead nowhere", async () => {
+    assert.throws(
+      () => hasMany(() => Tag, { through: ["posts"] as never }),
+      /hasMany expects through to be the names of two or more associations/,
+    );
+    assert.throws(
+      () =>
+        hasOne(() => Tag, {
+          through: ["posts", "tags"],
+          foreignKey: "x",
+        } as never),
+      /hasOne with the through option takes no other option, got: foreignKey/,
+    );
+    class Lost extends schema("pl_users", { id: t.id() }) {
+      static associations = {
+        tags: hasMany(() => Tag, { through: ["nope", "tags"] }),
+      };
+    }
+    assert.throws(
+      () => association(Lost, "tags"),
+      /schema pl_users does not have the association nope used by association tags/,
+    );
+    class Loop extends schema("pl_users", { id: t.id() }) {
+      static associations = {
+        a: hasMany(() => Tag, { through: ["b", "tags"] }),
+        b: hasMany(() => Tag, { through: ["a", "tags"] }),
+      };
+    }
+    assert.throws(
+      () => association(Loop, "a"),
+      /the through associations a, b of schema pl_users go through each other/,
+    );
+    class Astray extends schema("pl_users", { id: t.id() }) {
+      static associations = {
+        posts: hasMany(() => Post, { foreignKey: "author_id" }),
+        missing: hasMany(() => Tag, { through: ["posts", "nope"] }),
+        wrong: hasMany(() => Tag, { through: ["posts", "comments"] }),
+      };
+    }
+    const astray = load(Astray, { id: 1 });
+    await assert.rejects(
+      Repo.preload(astray, "missing"),
+      /schema pl_posts does not have the association nope used by the through association missing of pl_users/,
+    );
+    await assert.rejects(
+      Repo.preload(astray, "wrong"),
+      /the through association wrong of pl_users goes through posts, comments to pl_comments, which is not its related schema pl_tags/,
+    );
+    // The keys of a through association are those of its first association.
+    const reflection = association(Reader, "comments");
+    assert.deepEqual(
+      [reflection.ownerKey, reflection.relatedKey, reflection.through],
+      ["id", "author_id", ["posts", "comments"]],
+    );
+    assert.deepEqual(
+      [...associations(Reader).keys()],
+      ["posts", "profile", "comments", "tags", "commented", "firstComment"],
+    );
+  });
+});
+
 describe("customPreload", () => {
   // The loaders give the records; no query runs.
   const Repo = dummyRepo();
@@ -861,6 +1096,10 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
     await appliesWhereAndOrder(Repo, queries);
   });
 
+  test("through associations preload the associations they go through", async () => {
+    await preloadsThrough(Repo, queries);
+  });
+
   test("a refined query must keep every column", async () => {
     await assert.rejects(
       Repo.preload(await users(), {
@@ -1142,6 +1381,33 @@ describe("Repo.preload on SQLite", () => {
     }
     return { Repo, queries };
   }
+
+  test("through associations preload the associations they go through", async () => {
+    const queries: QueryEvent[] = [];
+    const Repo = createRepo<DB>({
+      adapter: sqlite(),
+      database: ":memory:",
+      poolSize: 1,
+      onQuery: (event) => queries.push(event),
+    });
+    try {
+      for (const statement of [
+        ...DDL,
+        "CREATE TABLE pl_comments (id INTEGER PRIMARY KEY, body TEXT NOT NULL, post_id INTEGER NOT NULL)",
+        "INSERT INTO pl_users (email) VALUES ('ann@x'), ('bob@x'), ('cid@x')",
+        "INSERT INTO pl_posts (title, author_id) VALUES ('a1', 1), ('a2', 1), ('b1', 2), ('orphan', NULL)",
+        "INSERT INTO pl_comments (body, post_id) VALUES ('c1', 1), ('c2', 1), ('c3', 3)",
+        "INSERT INTO pl_profiles (user_id) VALUES (2)",
+        "INSERT INTO pl_tags (name) VALUES ('red'), ('blue')",
+        "INSERT INTO pl_posts_tags VALUES (1, 1), (1, 2), (3, 2)",
+      ]) {
+        await Repo.exec(sql.raw(statement));
+      }
+      await preloadsThrough(Repo, queries);
+    } finally {
+      await Repo.stop();
+    }
+  });
 
   test("keys are an IN list, in one query when they fit", async () => {
     const { Repo, queries } = await connect();

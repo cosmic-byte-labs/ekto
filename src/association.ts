@@ -87,16 +87,31 @@ export interface BelongsTo<R = AnySchema> extends AssociationBase<"one", R> {
 /** See `hasMany()`. */
 export interface HasMany<R = AnySchema> extends AssociationBase<"many", R> {
   readonly kind: "hasMany";
-  readonly foreignKey: string;
+  /** Undefined for a `through` association. */
+  readonly foreignKey: string | undefined;
   readonly references: string | undefined;
   readonly preloadOrder: PreloadOrder | undefined;
+  /** The associations a `through` association goes through. */
+  readonly through: readonly string[] | undefined;
 }
 
 /** See `hasOne()`. */
 export interface HasOne<R = AnySchema> extends AssociationBase<"one", R> {
   readonly kind: "hasOne";
-  readonly foreignKey: string;
+  /** Undefined for a `through` association. */
+  readonly foreignKey: string | undefined;
   readonly references: string | undefined;
+  /** The associations a `through` association goes through. */
+  readonly through: readonly string[] | undefined;
+}
+
+/**
+ * The options of a `hasMany` or `hasOne` association through other
+ * associations: the names of two or more associations, the first of this
+ * schema and each next one of the schema the one before it leads to.
+ */
+export interface ThroughOptions {
+  readonly through: readonly [string, string, ...string[]];
 }
 
 /** See `manyToMany()`. */
@@ -164,16 +179,54 @@ export function belongsTo<R>(
  * @param options.preloadOrder the order of the records when preloaded
  *   (Ecto's `:preload_order`), unless the preload's own query orders them;
  *   see {@link PreloadOrder}
+ * @param options.through instead of the options above: the associations
+ *   that lead to the related records (Ecto's `has_many :through`), which
+ *   are then not related by a key of their own:
+ *
+ *   ```ts
+ *   class User extends schema("users", { id: t.id() }) {
+ *     static associations = {
+ *       posts: hasMany(() => Post, { foreignKey: "author_id" }),
+ *       // The comments of the user's posts.
+ *       comments: hasMany(() => Comment, { through: ["posts", "comments"] }),
+ *     };
+ *   }
+ *   ```
+ *
+ *   The first name is an association of this schema, and each next one of
+ *   the schema the one before it leads to; the last leads to `related`.
+ *   Any of them may be a `through` association itself. Preloading it
+ *   preloads those associations, each with its own query, `where` and
+ *   `preloadOrder`, and sets it to the records at their end, each once, in
+ *   the order they are reached. So the associations on the way are loaded
+ *   on the records too, and every schema on the way after the first needs
+ *   a primary key. A `through` association is read only, and only
+ *   preloaded: `Repo.assoc`, `joinAssoc`, join preloads, `customPreload`
+ *   and `buildAssoc` take the associations it goes through instead.
  */
 export function hasMany<R>(
   related: () => R,
-  options: {
-    readonly foreignKey: string;
-    readonly references?: string;
-    readonly where?: AssociationWhere;
-    readonly preloadOrder?: PreloadOrder;
-  },
+  options:
+    | {
+        readonly foreignKey: string;
+        readonly references?: string;
+        readonly where?: AssociationWhere;
+        readonly preloadOrder?: PreloadOrder;
+      }
+    | ThroughOptions,
 ): HasMany<R> {
+  if ("through" in options) {
+    return define({
+      kind: "hasMany",
+      cardinality: "many",
+      related,
+      foreignKey: undefined,
+      references: undefined,
+      where: undefined,
+      preloadOrder: undefined,
+      through: throughOption("hasMany", options),
+    });
+  }
   return define({
     kind: "hasMany",
     cardinality: "many",
@@ -182,21 +235,60 @@ export function hasMany<R>(
     references: options.references,
     where: options.where,
     preloadOrder: options.preloadOrder,
+    through: undefined,
   });
+}
+
+/** The `through` of a through association's options, checked. */
+function throughOption(kind: string, options: object): readonly string[] {
+  const { through, ...rest } = options as { through: unknown };
+  const other = Object.keys(rest)[0];
+  if (other !== undefined) {
+    throw new TypeError(
+      `${kind} with the through option takes no other option, got: ${other}; ` +
+        "set it on the associations it goes through",
+    );
+  }
+  if (
+    !Array.isArray(through) ||
+    through.length < 2 ||
+    through.some((name) => typeof name !== "string" || name === "")
+  ) {
+    throw new TypeError(
+      `${kind} expects through to be the names of two or more associations, ` +
+        `for example: ["posts", "comments"], got: ${inspect(through)}`,
+    );
+  }
+  return Object.freeze([...through]);
 }
 
 /**
  * Like `hasMany`, for at most one related record (Ecto's `has_one/3`). It
- * takes `where` too, and no `preloadOrder`.
+ * takes `where` too, and no `preloadOrder`. With `through`, as for
+ * `hasMany`, it is the first of the records the associations lead to, or
+ * null (Ecto's `has_one :through`).
  */
 export function hasOne<R>(
   related: () => R,
-  options: {
-    readonly foreignKey: string;
-    readonly references?: string;
-    readonly where?: AssociationWhere;
-  },
+  options:
+    | {
+        readonly foreignKey: string;
+        readonly references?: string;
+        readonly where?: AssociationWhere;
+      }
+    | ThroughOptions,
 ): HasOne<R> {
+  if ("through" in options) {
+    return define({
+      kind: "hasOne",
+      cardinality: "one",
+      related,
+      foreignKey: undefined,
+      references: undefined,
+      where: undefined,
+      through: throughOption("hasOne", options),
+    });
+  }
   return define({
     kind: "hasOne",
     cardinality: "one",
@@ -204,6 +296,7 @@ export function hasOne<R>(
     foreignKey: options.foreignKey,
     references: options.references,
     where: options.where,
+    through: undefined,
   });
 }
 
@@ -250,7 +343,8 @@ export function manyToMany<R>(
  * A checked association with its keys resolved (Ecto's association
  * struct). `ownerKey` is the field of the owner, `relatedKey` the field of
  * the related schema it is compared with; for `manyToMany` they are compared
- * through the join table's columns.
+ * through the join table's columns. A `through` association has no keys of
+ * its own: its keys are those of the first association it goes through.
  */
 export interface Reflection {
   readonly name: string;
@@ -269,6 +363,11 @@ export interface Reflection {
         readonly relatedKey: string;
       }
     | undefined;
+  /**
+   * For a `through` association, the names of the associations it goes
+   * through: the first of `owner`, each next one of the schema before it.
+   */
+  readonly through: readonly string[] | undefined;
   /** The conditions of the association's `where`, on the related schema. */
   readonly where: readonly Condition[];
   /** The association's `preloadOrder`: fields of the related schema. */
@@ -345,9 +444,141 @@ function reflect(owner: AnySchema): ReadonlyMap<string, Reflection> {
         `field/association ${name} already exists on schema ${owner.source}`,
       );
     }
-    result.set(name, reflectOne(owner, name, definition as Association));
   }
-  return result;
+  // A through association takes its keys from the first association it
+  // goes through, so those are reflected first.
+  const entries = Object.entries(declared) as [string, Association][];
+  const pending = new Map<string, Association>();
+  for (const [name, definition] of entries) {
+    if ("through" in definition && definition.through !== undefined) {
+      pending.set(name, definition);
+    } else {
+      result.set(name, reflectOne(owner, name, definition));
+    }
+  }
+  while (pending.size > 0) {
+    let resolved = false;
+    for (const [name, definition] of pending) {
+      const through = (definition as HasMany).through as readonly string[];
+      const first = through[0] as string;
+      const hop = result.get(first);
+      if (hop === undefined) {
+        if (pending.has(first)) continue;
+        throw new TypeError(
+          `schema ${owner.source} does not have the association ${first} used by ` +
+            `association ${name}, please ensure the association exists and is spelled correctly`,
+        );
+      }
+      const related = definition.related();
+      if (!isSchema(related)) {
+        throw new TypeError(
+          `association ${name} of schema ${owner.source}: the related value is not a schema`,
+        );
+      }
+      pending.delete(name);
+      resolved = true;
+      result.set(name, {
+        name,
+        kind: definition.kind,
+        cardinality: definition.cardinality,
+        owner,
+        related,
+        ownerKey: hop.ownerKey,
+        relatedKey: hop.relatedKey,
+        join: undefined,
+        through,
+        where: [],
+        preloadOrder: [],
+      });
+    }
+    if (!resolved) {
+      throw new TypeError(
+        `the through associations ${[...pending.keys()].join(", ")} of schema ` +
+          `${owner.source} go through each other`,
+      );
+    }
+  }
+  // In the order they are declared.
+  return new Map(
+    entries.map(([name]) => [name, result.get(name) as Reflection]),
+  );
+}
+
+const checkedThrough = new WeakSet<Reflection>();
+const checkingThrough = new Set<Reflection>();
+
+/**
+ * The association, which is not to be a `through` association: it is only
+ * preloaded. `doing` is what was attempted, for the error.
+ */
+export function directAssociation(
+  schema: AnySchema,
+  name: string,
+  doing: string,
+): Reflection {
+  const reflection = association(schema, name);
+  if (reflection.through !== undefined) {
+    throw new TypeError(
+      `cannot ${doing} the association ${name} of ${schema.source}, which goes through ` +
+        `${reflection.through.join(", ")}: a through association is only preloaded, ` +
+        "with a query for each association it goes through; use those associations instead",
+    );
+  }
+  return reflection;
+}
+
+/**
+ * Checks that the associations of a `through` association exist, lead to
+ * its related schema and, as their records are told apart by primary key,
+ * to schemas that have one. The schemas on the way may not be defined when
+ * the association is declared, so this is checked when it is first used.
+ */
+export function checkThrough(reflection: Reflection): void {
+  const { through, owner, name } = reflection;
+  if (through === undefined || checkedThrough.has(reflection)) return;
+  if (checkingThrough.has(reflection)) {
+    throw new TypeError(
+      `the through association ${name} of ${owner.source} goes through itself`,
+    );
+  }
+  checkingThrough.add(reflection);
+  try {
+    checkedThrough.add(checkThroughPath(reflection, through));
+  } finally {
+    checkingThrough.delete(reflection);
+  }
+}
+
+function checkThroughPath(
+  reflection: Reflection,
+  through: readonly string[],
+): Reflection {
+  const { owner, name } = reflection;
+  let schema = owner;
+  for (const hop of through) {
+    const found = associations(schema).get(hop);
+    if (found === undefined) {
+      throw new TypeError(
+        `schema ${schema.source} does not have the association ${hop} used by the through ` +
+          `association ${name} of ${owner.source}`,
+      );
+    }
+    checkThrough(found);
+    schema = found.related;
+    if (schema.primaryKey.length === 0) {
+      throw new TypeError(
+        `cannot preload through association ${name} of ${owner.source}: ` +
+          `${schema.source}, which ${hop} leads to, has no primary key`,
+      );
+    }
+  }
+  if (schema !== reflection.related) {
+    throw new TypeError(
+      `the through association ${name} of ${owner.source} goes through ${through.join(", ")} ` +
+        `to ${schema.source}, which is not its related schema ${reflection.related.source}`,
+    );
+  }
+  return reflection;
 }
 
 function reflectOne(
@@ -389,6 +620,7 @@ function reflectOne(
         ownerKey,
         relatedKey: relatedKey(related, definition.references),
         join: undefined,
+        through: undefined,
       };
     }
     case "hasMany":
@@ -413,8 +645,9 @@ function reflectOne(
       return {
         ...base,
         ownerKey,
-        relatedKey: relatedKey(related, definition.foreignKey),
+        relatedKey: relatedKey(related, definition.foreignKey as string),
         join: undefined,
+        through: undefined,
       };
     }
     case "manyToMany": {
@@ -447,6 +680,7 @@ function reflectOne(
           ownerKey: owning[0],
           relatedKey: relating[0],
         },
+        through: undefined,
       };
     }
   }
@@ -582,7 +816,7 @@ export function buildAssoc(
   if (owner === undefined) {
     throw new TypeError("buildAssoc expects a record created by a schema");
   }
-  const reflection = association(owner, name);
+  const reflection = directAssociation(owner, name, "build a record of");
   const built = reflection.related.new(attrs) as Record<string, unknown>;
   if (reflection.kind === "hasMany" || reflection.kind === "hasOne") {
     built[reflection.relatedKey] =

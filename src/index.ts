@@ -50,6 +50,7 @@ export {
   type QueryPreloadSpec,
   type Reflection,
   type RelatedSchema,
+  type ThroughOptions,
 } from "./association.ts";
 /**
  * The built-in types, for schemaless changesets and custom types, with the

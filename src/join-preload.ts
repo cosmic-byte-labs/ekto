@@ -22,7 +22,7 @@ import type {
   TableNode,
 } from "kysely";
 import { assocJoin } from "./assoc-join.ts";
-import { association, type Reflection } from "./association.ts";
+import { directAssociation, type Reflection } from "./association.ts";
 import { keyOf, type Preloads } from "./preloader.ts";
 import type { AnySchema } from "./schema.ts";
 
@@ -88,7 +88,7 @@ export function planJoins(
     const result: JoinedAssociation[] = [];
     for (const [name, { join, nested }] of entries) {
       if (join === undefined) continue;
-      const reflection = association(owner, name);
+      const reflection = directAssociation(owner, name, "preload with a join");
       const { related } = reflection;
       const many =
         reflection.kind === "hasMany" || reflection.kind === "manyToMany";

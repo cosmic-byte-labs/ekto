@@ -394,6 +394,25 @@ export class Post extends schema("posts", {
 goes through a join table. `buildAssoc(user, "posts", { title: "Hi" })` builds a post with
 `author_id` set.
 
+`hasMany` and `hasOne` take `through` instead of keys, for records reached through other
+associations (Ecto's `has_many :through`):
+
+```ts
+class User extends schema("users", { id: t.id() }) {
+  static associations = {
+    posts: hasMany(() => Post, { foreignKey: "author_id" }),
+    // The comments of the user's posts.
+    comments: hasMany(() => Comment, {
+      through: ["posts", "comments"],
+    }),
+  };
+}
+```
+
+A `through` association is read only, and only preloaded: `repo.preload(users, "comments")`
+preloads `posts` and their `comments`, each with a query, and sets `comments` to the comments
+reached, each once. The associations on the way are loaded on the records too.
+
 ## Changesets
 
 <picture>
@@ -763,6 +782,17 @@ Each to-many join also multiplies the rows: a user with 10 posts and 10 likes jo
 side is 100 rows. One to-many join per query is the rule of thumb; preload the others with
 queries of their own, which is the default for a reason.
 
+### Through associations
+
+A [`through` association](#associations) is preloaded by the associations it goes through:
+`comments` through `posts` and `comments` runs the queries of `{ posts: "comments" }`, with
+their `where` and `preloadOrder`, and what is nested in it is preloaded into the records at the
+end. The records are told apart by primary key, which every schema on the way needs, and come
+in the order they are reached; a `hasOne` through is the first of them. To refine one of the
+queries, preload that association too: `{ comments: true, posts: (q) => q.where(...) }`. A
+through association itself takes no query, join or loader, and `repo.assoc` and `joinAssoc` do
+not take it: use the associations it goes through.
+
 ### Custom loaders
 
 `customPreload(loader)` preloads an association with a function of your own instead of a query
@@ -1050,6 +1080,9 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   association; a function as a preload, `preload: [posts: &load_posts/1]`, is
   `customPreload(loadPosts)`. A join preload, `preload: [author: a]` of a joined binding, is
   `preload({ author: joined("a") })`; `autoJoin()` adds the join itself.
+- `has_many :comments, through: [:posts, :comments]` is
+  `hasMany(() => Comment, { through: ["posts", "comments"] })`: the related schema is given, and
+  it is preloaded but not joined.
 - Field options are an object: `field :name, :string, default: "x"` is
   `name: t.string({ default: "x" })`.
 - Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.

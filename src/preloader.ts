@@ -17,6 +17,8 @@ import {
 import {
   association,
   CustomLoader,
+  checkThrough,
+  directAssociation,
   JoinPreload,
   type Reflection,
 } from "./association.ts";
@@ -319,6 +321,8 @@ async function preloadEach(
     }
   }
 
+  const { direct, throughs } = expandThroughs(schema, preloads);
+
   // As Ecto's `maybe_pmap`, the associations load concurrently (each with
   // its nested preloads) unless in a transaction or told not to.
   const load = async ([name, entry]: [string, Entry]) =>
@@ -332,7 +336,7 @@ async function preloadEach(
         mode,
       ),
     ] as const;
-  const entries = [...preloads];
+  const entries = [...direct];
   const results: (readonly [string, (owner: Rec) => unknown])[] = [];
   if (context.parallel && mode.parallel && entries.length > 1) {
     results.push(...(await Promise.all(entries.map(load))));
@@ -345,8 +349,115 @@ async function preloadEach(
     if (record === null || record === undefined) return record;
     const copy = putMeta(record as Rec, {});
     for (const [name, valueFor] of loaded) copy[name] = valueFor(record as Rec);
+    for (const { name, through, cardinality } of throughs) {
+      const reached = follow(schema, [copy], through as readonly string[]);
+      // As in Ecto, a hasOne through is the first record reached.
+      copy[name] = cardinality === "many" ? reached : (reached[0] ?? null);
+    }
     return copy;
   });
+}
+
+/**
+ * Replaces the `through` associations of a schema in its preloads by the
+ * associations they go through (Ecto's `expand`): `comments` through
+ * `posts`, `comments` becomes `posts` with `comments` nested, and what is
+ * nested in the through association is nested at the end. `throughs` are
+ * the through associations to set from what those load.
+ */
+function expandThroughs(
+  schema: AnySchema,
+  preloads: Preloads,
+): { direct: Preloads; throughs: readonly Reflection[] } {
+  const isThrough = (name: string) =>
+    association(schema, name).through !== undefined;
+  if (![...preloads.keys()].some(isThrough)) {
+    return { direct: preloads, throughs: [] };
+  }
+  // Merging changes the entries, which are those of the caller.
+  const direct = copyOf(preloads);
+  const throughs: Reflection[] = [];
+  for (;;) {
+    const name = [...direct.keys()].find(isThrough);
+    if (name === undefined) break;
+    const entry = direct.get(name) as Entry;
+    direct.delete(name);
+    const reflection = association(schema, name);
+    const how =
+      entry.query !== undefined
+        ? "a query"
+        : entry.loader !== undefined
+          ? "a loader"
+          : entry.join !== undefined
+            ? "a join"
+            : undefined;
+    if (how !== undefined) {
+      directAssociation(schema, name, `preload with ${how} of its own`);
+    }
+    checkThrough(reflection);
+    if (!throughs.includes(reflection)) throughs.push(reflection);
+    const [first, ...rest] = reflection.through as readonly string[];
+    let nested = entry.nested;
+    for (const hop of rest.reverse()) nested = new Map([[hop, { nested }]]);
+    merge(direct, first as string, { nested });
+  }
+  // A through association that goes through another is set after it.
+  return { direct, throughs: throughs.reverse() };
+}
+
+function copyOf(preloads: Preloads): Preloads {
+  return new Map(
+    [...preloads].map(([name, entry]) => [
+      name,
+      { ...entry, nested: copyOf(entry.nested) },
+    ]),
+  );
+}
+
+/**
+ * The records the associations `path` lead to from the given records of
+ * `schema`, which have them loaded: each once, by primary key, in the order
+ * they are reached (Ecto's `recur_through`).
+ */
+function follow(
+  schema: AnySchema,
+  records: readonly Rec[],
+  path: readonly string[],
+): Rec[] {
+  let from = schema;
+  let reached = [...records];
+  for (const name of path) {
+    const reflection = association(from, name);
+    if (reflection.through !== undefined) {
+      reached = follow(from, reached, reflection.through);
+    } else {
+      const { primaryKey } = reflection.related;
+      const seen = new Set<unknown>();
+      const next: Rec[] = [];
+      for (const record of reached) {
+        const value = record[name];
+        const children: unknown[] = Array.isArray(value)
+          ? value
+          : value === null || value === undefined
+            ? []
+            : [value];
+        for (const child of children as Rec[]) {
+          const key =
+            primaryKey.length === 1
+              ? keyOf(child[primaryKey[0] as string])
+              : primaryKey
+                  .map((field) => String(keyOf(child[field])))
+                  .join("\0");
+          if (seen.has(key)) continue;
+          seen.add(key);
+          next.push(child);
+        }
+      }
+      reached = next;
+    }
+    from = reflection.related;
+  }
+  return reached;
 }
 
 /**
@@ -729,7 +840,7 @@ export function assocQuery(
     throw new TypeError(`cannot retrieve association ${name} for empty list`);
   }
   const schema = schemaOf(records[0]);
-  const reflection = association(schema, name);
+  const reflection = directAssociation(schema, name, "build a query of");
   const ids: unknown[] = [];
   const seen = new Set<unknown>();
   for (const record of records) {
