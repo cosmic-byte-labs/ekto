@@ -110,7 +110,8 @@ const mismatches = await checkSchemas(repo, [User, Post]);
 ```
 
 For every stored field it checks that the table and the column exist, that the column's type can
-hold the field's, and that both agree on `null`:
+hold the field's, and that both agree on `null`. It also checks that the schema's primary key is the
+table's:
 
 | Kind               | Severity | Meaning                                                         |
 | ------------------ | -------- | --------------------------------------------------------------- |
@@ -119,6 +120,7 @@ hold the field's, and that both agree on `null`:
 | `incompatibleType` | error    | The column's type cannot hold the field's values.               |
 | `nullability`      | error    | The column may be `null`, but the field is not `nullable`.      |
 | `nullability`      | warning  | The field is `nullable`, but the column is `NOT NULL`.          |
+| `primaryKey`       | error    | The schema's primary key is not the table's.                    |
 | `extraColumn`      | error    | The schema has no field for a column. Only with `strict: true`. |
 
 A schema may cover some of its table's columns unless you pass `{ strict: true }`. Types are

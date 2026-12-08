@@ -20,6 +20,8 @@ export interface SchemaMismatch {
    *   when the column may be `null` and the field is not nullable (records
    *   would hold a `null` their type rules out); a warning the other way
    *   round, which is only a looser type than the table allows.
+   * - `primaryKey`: the schema's primary key is not the table's, so
+   *   `Repo.get`, `update` and `delete` would find rows by other columns.
    * - `extraColumn`: the table has a column the schema has no field for
    *   (only reported with `strict`).
    */
@@ -28,13 +30,14 @@ export interface SchemaMismatch {
     | "missingColumn"
     | "incompatibleType"
     | "nullability"
+    | "primaryKey"
     | "extraColumn";
   /** Errors are schemas that cannot be trusted; warnings are worth a look. */
   readonly severity: "error" | "warning";
   readonly schema: AnySchema;
   /** The schema's table. */
   readonly table: string;
-  /** The field (and column) concerned; `undefined` for `missingTable`. */
+  /** The field (and column) concerned; `undefined` for `missingTable` and `primaryKey`. */
   readonly column: string | undefined;
   /** The field's primitive type, for `incompatibleType`. */
   readonly fieldType?: PrimitiveType;
@@ -59,7 +62,8 @@ export interface CheckSchemasOptions {
  * persisted field it checks that the column exists, that the column's type
  * can hold the field's (a custom type is checked by the primitive type it
  * is stored as, and `t.any()` fits every column) and that both agree on
- * `null`. Virtual fields are not checked.
+ * `null`. Virtual fields are not checked. The schema's primary key must be
+ * the table's.
  *
  * Nothing calls this for you: run it in a test, at deploy time, or as
  * `ekto check`.
@@ -143,6 +147,18 @@ export async function checkSchemas(
           { severity: "warning" },
         );
     }
+    const keys = (names: readonly string[]) =>
+      names.length === 0 ? "none" : `(${names.join(", ")})`;
+    const tableKey = described.columns
+      .filter((c) => c.primaryKey)
+      .map((c) => c.name);
+    const schemaKey = [...schema.primaryKey];
+    if (keys([...tableKey].sort()) !== keys([...schemaKey].sort()))
+      add(
+        "primaryKey",
+        undefined,
+        `${table}: the schema's primary key is ${keys(schemaKey)}, but the table's is ${keys(tableKey)}`,
+      );
     if (options.strict) {
       const fields = new Set<string>(schema.persistedFields);
       for (const column of described.columns)

@@ -154,7 +154,8 @@ type User = Infer<typeof User>; // { id: number; email: string; name: string | n
 ```
 
 Since a schema is a claim about a table, `ekto check` compares the two and fails your CI when a
-column is missing, has another type, or may be `null` where the schema says it is not.
+column is missing, has another type, or may be `null` where the schema says it is not, or when the
+primary keys differ.
 
 ### Steps that succeed or fail together
 

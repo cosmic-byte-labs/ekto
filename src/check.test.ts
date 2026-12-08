@@ -161,6 +161,18 @@ function suite(connect: () => Repo) {
     assert.equal(mismatches[1]?.column, "email");
   });
 
+  test("reports a primary key that is not the table's", async () => {
+    const ByName = schema("ck_authors", {
+      id: t.integer(),
+      name: t.string({ primaryKey: true }),
+    });
+    const Keyless = schema("ck_authors", { id: t.integer(), name: t.string() });
+    assert.deepEqual(brief(await checkSchemas(repo, [ByName, Keyless])), [
+      "error primaryKey ck_authors: the schema's primary key is (name), but the table's is (id)",
+      "error primaryKey ck_authors: the schema's primary key is none, but the table's is (id)",
+    ]);
+  });
+
   test("reports fields and columns that disagree on null", async () => {
     const Loose = schema("ck_everything", {
       id: t.uuid({ primaryKey: true }),
