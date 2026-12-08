@@ -2134,6 +2134,8 @@ function bind<DB>(
       // biome-ignore lint/suspicious/noExplicitAny: preload queries are built dynamically
       return executor.db as Kysely<any>;
     },
+    arrayParameters: adapter.arrayParameters ?? false,
+    maxParameters: adapter.maxParameters,
     rows: async (query, source) =>
       (await executor.execute(compileRead(query, "preload"), source)).rows,
     loadRow,

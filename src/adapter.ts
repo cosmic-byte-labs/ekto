@@ -120,6 +120,24 @@ export interface Adapter {
    */
   dump(type: PrimitiveType, value: unknown): unknown;
   /**
+   * Whether the driver takes an array as one parameter. With it, ekto
+   * compares a column with the keys of a preload or of `Repo.assoc` as
+   * `column = ANY($1)`, as Ecto does on PostgreSQL: the SQL is the same for
+   * any number of keys, the database gives the array the column's type,
+   * and no limit of parameters applies. Without it, the keys are an `IN`
+   * list of one parameter each.
+   */
+  readonly arrayParameters?: boolean;
+  /**
+   * The most parameters a statement takes (SQLite's
+   * `SQLITE_MAX_VARIABLE_NUMBER`). A preload of more keys than fit runs
+   * one query per batch of keys; a limit or an offset in its refinement
+   * then applies to each batch. `Repo.assoc` gives one query, which the
+   * database rejects with more keys than it takes. Adapters without a
+   * limit, or with `arrayParameters`, leave it out.
+   */
+  readonly maxParameters?: number;
+  /**
    * The constraints a database error reports as violated, or none when it
    * is not a constraint violation (Ecto's `to_constraints/2`).
    */

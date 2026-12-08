@@ -8,7 +8,7 @@
  */
 
 import { inspect } from "node:util";
-import type { Kysely, SelectQueryBuilder } from "kysely";
+import { type Kysely, type SelectQueryBuilder, sql } from "kysely";
 import { association, type Reflection } from "./association.ts";
 import { schemaQuery } from "./query.ts";
 import { type AnySchema, getMeta, putMeta } from "./schema.ts";
@@ -22,6 +22,13 @@ export interface PreloadContext {
    * in a transaction, whose single connection runs one query at a time.
    */
   readonly parallel: boolean;
+  /**
+   * Whether a list of keys is one array parameter, compared with
+   * `= ANY($1)` (`Adapter.arrayParameters`).
+   */
+  readonly arrayParameters: boolean;
+  /** The most parameters a statement takes (`Adapter.maxParameters`). */
+  readonly maxParameters: number | undefined;
   /** Runs a read query and returns the raw rows. */
   rows(query: AnyQuery, source: string): Promise<readonly Row[]>;
   /** Loads a row as a record, checking that no column is missing. */
@@ -294,8 +301,11 @@ async function fetch(
       `the preload query for ${reflection.name} must return a Kysely select query, got: ${inspect(refined)}`,
     );
   }
-  const query = filter(context, reflection, refined, ids, true);
-  const rows = await context.rows(query, related.source);
+  const rows: Row[] = [];
+  for (const batch of batches(context, refined, ids)) {
+    const query = filter(context, reflection, refined, batch, true);
+    rows.push(...(await context.rows(query, related.source)));
+  }
   return rows.map((row) => {
     const record = context.loadRow(related, row) as Rec;
     const join = reflection.join;
@@ -313,6 +323,28 @@ async function fetch(
           );
     return [keyOf(key), record];
   });
+}
+
+/**
+ * The owner keys in batches that fit in a statement of the database, when
+ * it limits the parameters of one (`Adapter.maxParameters`) and each key is
+ * a parameter. The parameters of the refined query count too.
+ */
+function batches(
+  context: PreloadContext,
+  refined: AnyQuery,
+  ids: readonly unknown[],
+): readonly (readonly unknown[])[] {
+  const max = context.maxParameters;
+  if (max === undefined || context.arrayParameters || ids.length <= max / 2) {
+    return [ids];
+  }
+  const size = Math.max(1, max - refined.compile().parameters.length);
+  const result: unknown[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    result.push(ids.slice(i, i + size));
+  }
+  return result;
 }
 
 function baseQuery(context: PreloadContext, related: AnySchema): AnyQuery {
@@ -334,22 +366,43 @@ function filter(
   const { related, relatedKey, join } = reflection;
   if (join !== undefined) {
     const values = ids.map((id) => ownerParam(context, reflection, id));
-    const joined = query
-      .innerJoin(
+    const joined = keyIn(
+      context,
+      query.innerJoin(
         join.source,
         `${join.source}.${join.relatedKey}`,
         `${related.source}.${relatedKey}`,
-      )
-      .where(`${join.source}.${join.ownerKey}`, "in", values);
+      ),
+      `${join.source}.${join.ownerKey}`,
+      values,
+    );
     return selectOwner
       ? joined.select(`${join.source}.${join.ownerKey} as ${OWNER_KEY}`)
       : joined;
   }
-  const column = `${related.source}.${relatedKey}`;
   const values = ids.map((id) => relatedParam(context, reflection, id));
-  return values.length === 1
-    ? query.where(column, "=", values[0])
-    : query.where(column, "in", values);
+  return keyIn(context, query, `${related.source}.${relatedKey}`, values);
+}
+
+/**
+ * Filters a query to the rows whose column is one of the keys: `=` for one
+ * key, `= ANY($1)` with the keys as one array parameter where the driver
+ * takes one (as Ecto on PostgreSQL), and an `IN` list otherwise. The array
+ * has no cast: the database gives it the type of the column.
+ */
+function keyIn(
+  context: PreloadContext,
+  query: AnyQuery,
+  column: string,
+  values: readonly unknown[],
+): AnyQuery {
+  if (values.length === 1) return query.where(column, "=", values[0]);
+  if (context.arrayParameters) {
+    return query.where(
+      sql<boolean>`${sql.ref(column)} = any(${sql.val(values)})`,
+    );
+  }
+  return query.where(column, "in", values);
 }
 
 /** An owner key as a query parameter, of the related key's type. */

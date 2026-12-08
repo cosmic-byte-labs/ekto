@@ -463,6 +463,9 @@ export function sqlite(options: SqliteOptions = {}): Adapter {
     name: "sqlite",
     syntax: sqliteSyntax,
     defaultPoolSize: driver === "node:sqlite" ? 1 : 5,
+    // SQLITE_MAX_VARIABLE_NUMBER of SQLite 3.32 and later, which both
+    // drivers bundle.
+    maxParameters: 32766,
     connect: connector(driver),
     load: loadValue,
     dump: dumpValue,

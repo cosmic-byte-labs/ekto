@@ -20,7 +20,15 @@ import {
 import { type KyselyDB, postgres } from "./postgres/index.ts";
 import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
 import { createRepo, type Repo } from "./repo.ts";
-import { getMeta, type Infer, load, schema, t } from "./schema.ts";
+import {
+  type AnyField,
+  getMeta,
+  type Infer,
+  load,
+  schema,
+  t,
+} from "./schema.ts";
+import { sqlite } from "./sqlite/index.ts";
 import type { Equal, Expect } from "./type-test.test-helper.ts";
 
 class User extends schema("pl_users", { id: t.id(), email: t.string() }) {
@@ -101,8 +109,12 @@ describe("Repo.assoc queries", () => {
     );
 
     const both = Repo.toSql(Repo.assoc([post, other], "comments"));
-    assert.match(both.sql, /"pl_comments"."post_id" in \(\$1, \$2\)/);
-    assert.deepEqual(both.params, [1, 2]);
+    assert.match(
+      both.sql,
+      /"pl_comments"."post_id" = any\(\$1\)/,
+      "several keys are one array parameter on Postgres",
+    );
+    assert.deepEqual(both.params, [[1, 2]]);
   });
 
   test("join the join table for many to many", () => {
@@ -111,7 +123,12 @@ describe("Repo.assoc queries", () => {
       tags.sql,
       'select "pl_tags"."id", "pl_tags"."name" from "pl_tags" ' +
         'inner join "pl_posts_tags" on "pl_posts_tags"."tag_id" = "pl_tags"."id" ' +
-        'where "pl_posts_tags"."post_id" in ($1, $2)',
+        'where "pl_posts_tags"."post_id" = any($1)',
+    );
+    assert.match(
+      Repo.toSql(Repo.assoc(post, "tags")).sql,
+      /where "pl_posts_tags"\."post_id" = \$1$/,
+      "one key is compared with =",
     );
   });
 
@@ -254,8 +271,8 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
       ["ann@x", "ann@x", "bob@x", null],
     );
     assert.equal(queries.length, 1);
-    assert.match(queries[0]?.sql ?? "", /"pl_users"."id" in \(\$1, \$2\)/);
-    assert.deepEqual(queries[0]?.params, [1, 2], "unique keys");
+    assert.match(queries[0]?.sql ?? "", /"pl_users"."id" = any\(\$1\)/);
+    assert.deepEqual(queries[0]?.params, [[1, 2]], "unique keys");
 
     assert.equal(Object.hasOwn(list[0] as object, "author"), false, "copies");
     assert.equal(getMeta(loaded[0] as object)?.state, "loaded");
@@ -447,5 +464,225 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
     const typed: Preloaded<typeof Post, { comments: "post" }> | undefined =
       post;
     assert.ok(typed);
+  });
+});
+
+/**
+ * Schemas of owners keyed by `key`, with children referring to them, to
+ * preload over keys of each column type.
+ */
+function keyed(name: string, key: (primaryKey: boolean) => AnyField) {
+  const Child = schema(`kt_${name}_children`, {
+    id: t.id(),
+    owner_id: key(false),
+  });
+  class Owner extends schema(`kt_${name}_owners`, { id: key(true) }) {
+    static associations = {
+      children: hasMany(() => Child, { foreignKey: "owner_id" }),
+    };
+  }
+  return { Owner, Child };
+}
+
+describe("preload keys of each Postgres type", { skip: skipWithoutPg }, () => {
+  // biome-ignore lint/suspicious/noExplicitAny: schemas built per key type
+  let Repo: Repo<any>;
+  let queries: QueryEvent[] = [];
+
+  before(async () => {
+    Repo = connectPg({ onQuery: (event) => queries.push(event) });
+    await Repo.exec(sql.raw("CREATE EXTENSION IF NOT EXISTS citext"));
+    await Repo.exec(sql.raw("DROP TYPE IF EXISTS kt_mood CASCADE"));
+    await Repo.exec(sql.raw("CREATE TYPE kt_mood AS ENUM ('a', 'b', 'c')"));
+  });
+
+  after(async () => {
+    await Repo.exec(sql.raw("DROP TYPE IF EXISTS kt_mood CASCADE"));
+    await Repo.stop();
+  });
+
+  // The column type, the field of the key and three keys as SQL literals.
+  const cases: [string, string, (pk: boolean) => AnyField, string[]][] = [
+    ["int4", "integer", (pk) => t.integer({ primaryKey: pk }), ["1", "2", "3"]],
+    [
+      "bigint",
+      "bigint",
+      (pk) => t.integer({ primaryKey: pk }),
+      ["1", "2", "3"],
+    ],
+    [
+      "uuid",
+      "uuid",
+      (pk) => t.uuid({ primaryKey: pk }),
+      [1, 2, 3].map((n) => `'00000000-0000-4000-8000-00000000000${n}'`),
+    ],
+    [
+      "citext",
+      "citext",
+      (pk) => t.string({ primaryKey: pk }),
+      ["'Ann'", "'Bob'", "'Cid'"],
+    ],
+    [
+      "bytea",
+      "bytea",
+      (pk) => t.binary({ primaryKey: pk }),
+      ["'\\x01'", "'\\x02ff'", "'\\x03'"],
+    ],
+    [
+      "enum",
+      "kt_mood",
+      (pk) => t.string({ primaryKey: pk }),
+      ["'a'", "'b'", "'c'"],
+    ],
+  ];
+
+  for (const [name, column, key, [k1, k2, k3]] of cases) {
+    test(`${name}: several keys are one array, typed by the column`, async () => {
+      const { Owner, Child } = keyed(name, key);
+      const owners = Owner.source;
+      const children = Child.source;
+      for (const statement of [
+        `DROP TABLE IF EXISTS ${children}, ${owners}`,
+        `CREATE TABLE ${owners} (id ${column} PRIMARY KEY)`,
+        `CREATE TABLE ${children} (id bigserial PRIMARY KEY, owner_id ${column} NOT NULL)`,
+        `INSERT INTO ${owners} VALUES (${k1}), (${k2}), (${k3})`,
+        `INSERT INTO ${children} (owner_id) VALUES (${k1}), (${k1}), (${k2})`,
+      ]) {
+        await Repo.exec(sql.raw(statement));
+      }
+      try {
+        const list = await Repo.all(
+          Owner,
+          Repo.kysely.selectFrom(owners).selectAll().orderBy("id"),
+        );
+        queries = [];
+        const loaded = (await Repo.preload(
+          list,
+          "children" as never,
+        )) as unknown as {
+          children: unknown[];
+        }[];
+        assert.deepEqual(
+          loaded.map((owner) => owner.children.length),
+          [2, 1, 0],
+        );
+        assert.match(queries[0]?.sql ?? "", /"owner_id" = any\(\$1\)$/);
+        assert.equal(queries[0]?.params.length, 1);
+
+        const found = await Repo.all(Repo.assoc(list as never, "children"));
+        assert.equal(found.length, 3);
+      } finally {
+        await Repo.exec(sql.raw(`DROP TABLE IF EXISTS ${children}, ${owners}`));
+      }
+    });
+  }
+
+  test("citext keys compare without case, as the column does", async () => {
+    const { Owner } = keyed("ci", (pk) => t.string({ primaryKey: pk }));
+    await Repo.exec(sql.raw("DROP TABLE IF EXISTS kt_ci_children"));
+    await Repo.exec(
+      sql.raw(
+        "CREATE TABLE kt_ci_children (id bigserial PRIMARY KEY, owner_id citext)",
+      ),
+    );
+    await Repo.exec(
+      sql.raw(
+        "INSERT INTO kt_ci_children (owner_id) VALUES ('ANN'), ('bob'), ('x')",
+      ),
+    );
+    try {
+      const owners = [load(Owner, { id: "Ann" }), load(Owner, { id: "Bob" })];
+      const found = await Repo.all(Repo.assoc(owners as never, "children"));
+      assert.equal(found.length, 2, "a cast to text[] would find none");
+    } finally {
+      await Repo.exec(sql.raw("DROP TABLE IF EXISTS kt_ci_children"));
+    }
+  });
+});
+
+describe("Repo.preload on SQLite", () => {
+  const DDL = [
+    "CREATE TABLE pl_users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)",
+    "CREATE TABLE pl_posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author_id INTEGER)",
+    "CREATE TABLE pl_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE pl_posts_tags (post_id INTEGER NOT NULL, tag_id INTEGER NOT NULL)",
+  ];
+
+  /** A Repo on a database of 7 users with a post and a tag each. */
+  async function connect(maxParameters?: number) {
+    const queries: QueryEvent[] = [];
+    const adapter = sqlite();
+    const Repo = createRepo<DB>({
+      adapter:
+        maxParameters === undefined ? adapter : { ...adapter, maxParameters },
+      database: ":memory:",
+      poolSize: 1,
+      onQuery: (event) => queries.push(event),
+    });
+    for (const statement of DDL) await Repo.exec(sql.raw(statement));
+    for (let id = 1; id <= 7; id++) {
+      await Repo.exec(sql`INSERT INTO pl_users VALUES (${id}, ${`u${id}@x`})`);
+      await Repo.exec(
+        sql`INSERT INTO pl_posts VALUES (${id}, ${`p${id}`}, ${id})`,
+      );
+      await Repo.exec(sql`INSERT INTO pl_tags VALUES (${id}, ${`t${id}`})`);
+      await Repo.exec(sql`INSERT INTO pl_posts_tags VALUES (${id}, ${id})`);
+    }
+    return { Repo, queries };
+  }
+
+  test("keys are an IN list, in one query when they fit", async () => {
+    const { Repo, queries } = await connect();
+    try {
+      const users = await Repo.all(User);
+      queries.length = 0;
+      const loaded = await Repo.preload(users, "posts");
+      assert.deepEqual(
+        loaded.map((user) => user.posts.map((post) => post.title)),
+        [1, 2, 3, 4, 5, 6, 7].map((id) => [`p${id}`]),
+      );
+      assert.equal(queries.length, 1);
+      assert.match(
+        queries[0]?.sql ?? "",
+        /"author_id" in \(\?, \?, \?, \?, \?, \?, \?\)$/,
+      );
+    } finally {
+      await Repo.stop();
+    }
+  });
+
+  test("more keys than a statement takes run in batches", async () => {
+    const { Repo, queries } = await connect(4);
+    try {
+      const users = await Repo.all(User);
+      queries.length = 0;
+      const loaded = await Repo.preload(users, {
+        // The parameter of the refinement leaves room for 3 keys a query.
+        posts: (q) => q.where("title", "!=", "p7"),
+      });
+      assert.deepEqual(
+        loaded.map((user) => user.posts.map((post) => post.title)),
+        [["p1"], ["p2"], ["p3"], ["p4"], ["p5"], ["p6"], []],
+      );
+      assert.deepEqual(
+        queries.map((query) => query.params.length),
+        [4, 4, 2],
+        "3 keys, 3 keys and 1 key, each with the refinement's parameter",
+      );
+
+      queries.length = 0;
+      const posts = await Repo.preload(await Repo.all(Post), "tags");
+      assert.deepEqual(
+        posts.map((post) => post.tags.map((tag) => tag.name)),
+        [1, 2, 3, 4, 5, 6, 7].map((id) => [`t${id}`]),
+      );
+      assert.deepEqual(
+        queries.slice(1).map((query) => query.params.length),
+        [4, 3],
+        "many to many, through the join table",
+      );
+    } finally {
+      await Repo.stop();
+    }
   });
 });
