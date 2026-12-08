@@ -316,6 +316,21 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       assert.equal(result.changeset.errors[0]?.field, "age");
     });
 
+    test("takes the savepoint option, which it does not need", async () => {
+      const user = await insertUser();
+      const result = await Repo.transact(async (tx) => {
+        const refused = await tx.update(
+          change(user, { age: -1 }).checkConstraint("age", {
+            name: "age_must_be_positive",
+          }),
+          { savepoint: true },
+        );
+        assert.ok(!refused.ok);
+        return tx.update(change(user, { age: 3 }), { savepoint: true });
+      });
+      assert.ok(result.ok);
+    });
+
     test("foreign key violations are always thrown, without a name", async () => {
       await assert.rejects(
         Repo.insert(

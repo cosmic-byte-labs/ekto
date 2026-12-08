@@ -209,7 +209,8 @@ possibly 3 queries in the case of race conditions. While the above would perform
 on average, ekto has a better option in stock.
 
 **NOTE:** On PostgreSQL, a failed insert inside a transaction aborts the transaction, so the
-lookup after it fails too. Outside a transaction, as here, each query stands on its own.
+lookup after it fails too. Outside a transaction, as here, each query stands on its own. Inside
+one, give the insert `{ savepoint: true }`.
 
 ## Upserts
 

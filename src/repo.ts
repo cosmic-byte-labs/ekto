@@ -137,6 +137,15 @@ interface ReturningOptions<D> {
   readonly returning?: boolean | readonly (keyof D & string)[];
 }
 
+interface SavepointOptions {
+  /**
+   * Run the write in a savepoint when it is inside a transaction, so that
+   * a failed write leaves the transaction usable on PostgreSQL (Ecto's
+   * `mode: :savepoint`). SQLite needs none.
+   */
+  readonly savepoint?: boolean;
+}
+
 interface StaleOptions<D> {
   /** Treat a write that matched no row as successful (Ecto's `:allow_stale`). */
   readonly allowStale?: boolean;
@@ -181,7 +190,8 @@ interface ConflictOptions<D> {
  */
 export interface InsertOptions<D>
   extends ReturningOptions<D>,
-    ConflictOptions<D> {}
+    ConflictOptions<D>,
+    SavepointOptions {}
 
 /** The persisted fields of a schema (its Kysely table's columns). */
 export type PersistedName<S extends AnySchema> = keyof KyselyTable<
@@ -219,7 +229,10 @@ export interface UpdateAll<S extends AnySchema> {
 
 type TableOf<DB, S extends AnySchema> = S["source"] & keyof DB & string;
 
-export interface UpdateOptions<D> extends ReturningOptions<D>, StaleOptions<D> {
+export interface UpdateOptions<D>
+  extends ReturningOptions<D>,
+    StaleOptions<D>,
+    SavepointOptions {
   /**
    * Update even without changes, e.g. to bump `updated_at` (Ecto's `:force`).
    */
@@ -228,7 +241,8 @@ export interface UpdateOptions<D> extends ReturningOptions<D>, StaleOptions<D> {
 
 export interface DeleteOptions<D>
   extends ReturningOptions<D>,
-    StaleOptions<D> {}
+    StaleOptions<D>,
+    SavepointOptions {}
 
 /**
  * A query the Repo runs: a `CompiledSql` (`{ sql, params }`), ekto's `sql`
@@ -974,17 +988,28 @@ function bind<DB>(
    * back when it fails (Ecto's `wrap_in_transaction`). In a transaction
    * already, a savepoint is used. The prepare functions get the
    * transaction's Repo as `changeset.repo`, and `fn` its `applyWrite`.
+   *
+   * Where an error aborts the transaction, a write also gets a savepoint
+   * when it asks for one, or runs directly on the test sandbox.
    */
   function wrapInTransaction<D extends object>(
     changeset: AnyChangeset,
+    options: SavepointOptions,
     fn: (changeset: AnyChangeset, apply: ApplyWrite) => Promise<WriteResult<D>>,
   ): Promise<WriteResult<D>> {
-    if (changeset.prepare.length === 0) return fn(changeset, applyWrite);
+    const prepares = changeset.prepare.length > 0;
+    const savepoint =
+      adapter.abortsTransactionOnError === true &&
+      (executor.onSandbox ||
+        (options.savepoint === true && executor.inTransaction));
+    if (!prepares && !savepoint) return fn(changeset, applyWrite);
     return executor.transaction(
       (child) => {
         const inner = bind(adapter, child);
         return fn(
-          new Changeset({ ...changeset, repo: inner.repo }),
+          prepares
+            ? new Changeset({ ...changeset, repo: inner.repo })
+            : changeset,
           inner.applyWrite,
         );
       },
@@ -1351,7 +1376,7 @@ function bind<DB>(
     changeset = putRepoAndAction(changeset, "insert");
     changeset = surfaceChanges(changeset, schema.persistedFields);
 
-    return wrapInTransaction(changeset, async (cs, apply) => {
+    return wrapInTransaction(changeset, options, async (cs, apply) => {
       const prepared = await runPrepare(cs);
       if (!prepared.valid) return { ok: false, changeset: prepared };
 
@@ -1415,7 +1440,7 @@ function bind<DB>(
     if (Object.keys(current.changes).length === 0 && !force)
       return { ok: true, value: current.data };
 
-    return wrapInTransaction(current, async (cs, apply) => {
+    return wrapInTransaction(current, options, async (cs, apply) => {
       const prepared = await runPrepare(cs);
       if (!prepared.valid) return { ok: false, changeset: prepared };
 
@@ -1468,7 +1493,7 @@ function bind<DB>(
     const returning = returningFields(schema, options.returning);
     const current = putRepoAndAction(changeset, "delete");
 
-    return wrapInTransaction(current, async (cs, apply) => {
+    return wrapInTransaction(current, options, async (cs, apply) => {
       const prepared = await runPrepare(cs);
       if (!prepared.valid) return { ok: false, changeset: prepared };
 

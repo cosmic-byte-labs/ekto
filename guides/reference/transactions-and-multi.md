@@ -60,6 +60,30 @@ if (result.ok) {
 A Multi also has `update`, `delete`, `insertOrUpdate`, `insertAll`, `updateAll`, `deleteAll`,
 `all`, `one`, `exists`, `put`, `error`, `merge`, `append` and `prepend`.
 
+## Carrying on after a failed write
+
+PostgreSQL aborts a transaction when a statement in it fails: after an insert that came back with
+a constraint error, every other query fails until the transaction ends. Give the write
+`{ savepoint: true }` to keep the transaction usable:
+
+```ts
+await repo.transact(async (tx) => {
+  const claim = await tx.insert(slotChangeset(task, params), {
+    savepoint: true,
+  });
+  if (!claim.ok) {
+    await tx.insert(eventChangeset(task, "refused"));
+    return { ok: true, value: "refused" } as const;
+  }
+  return claim;
+});
+```
+
+`insert`, `update`, `remove` and `insertOrUpdate` take it. The write runs in a savepoint, which is
+two more statements, so use it where the code carries on after a failure. Outside a transaction and
+on SQLite, where a failed statement leaves the transaction as it was, the option adds nothing. In
+the [test sandbox](../testing/testing-with-ekto.md) these writes get a savepoint without asking.
+
 ## Transaction modes on SQLite
 
 A Repo on SQLite has one connection, so its own transactions run one after the other. The modes

@@ -130,6 +130,8 @@ export interface Adapter {
    * as they are, as Exqlite's ping does.
    */
   ping?(connection: DatabaseConnection): Promise<void>;
+  /** Whether an error aborts the transaction it happens in (PostgreSQL). */
+  readonly abortsTransactionOnError?: boolean;
   /** Whether the driver has transaction modes (SQLite). */
   readonly transactionModes?: boolean;
   /**
@@ -321,6 +323,11 @@ export class Executor<DB = unknown> {
 
   get inTransaction(): boolean {
     return this.#depth > this.#base;
+  }
+
+  /** Whether this is the test sandbox's own transaction. */
+  get onSandbox(): boolean {
+    return this.#depth > 0 && this.#depth === this.#base;
   }
 
   /** Throws when this Repo's only connection is held by a transaction around the call. */

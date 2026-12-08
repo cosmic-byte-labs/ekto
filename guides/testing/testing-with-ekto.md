@@ -72,6 +72,10 @@ changes. This is Ecto's _shared_ sandbox mode: tests of such a file must run one
 is `node:test`'s default within a file. To use it with another test runner, pass its hooks:
 `sandbox(repo, { beforeEach, afterEach })`.
 
+On PostgreSQL a failed statement aborts its transaction, and a test is one transaction. So a write
+with a changeset runs in a savepoint when the code under test has opened no transaction of its own:
+a test can provoke a constraint error and carry on, as the code does in production.
+
 In case you want tests to run concurrently, use
 {@link ekto/testing!withSandbox | withSandbox} on each individual test, in a suite whose tests
 run concurrently:

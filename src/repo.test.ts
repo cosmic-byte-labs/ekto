@@ -24,6 +24,7 @@ import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
 import type { Repo } from "./repo.ts";
 import { getMeta, type Infer, type New, schema, t } from "./schema.ts";
 import { sql } from "./sql.ts";
+import { checkout } from "./testing/index.ts";
 import { CastError, string } from "./type.ts";
 import type { Equal, Expect } from "./type-test.test-helper.ts";
 
@@ -1073,6 +1074,44 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         }),
         /unknown transaction mode "exclusive"/,
       );
+    });
+
+    const duplicate = () =>
+      userChangeset(User.new(), { email: "ann@example.com" }).uniqueConstraint(
+        "email",
+      );
+
+    test("a failed write in a savepoint leaves the transaction usable", async () => {
+      await insertUser();
+      await assert.rejects(
+        Repo.transact(async (tx) => {
+          assert.ok(!(await tx.insert(duplicate())).ok);
+          await tx.all(User);
+          return { ok: true };
+        }),
+        /current transaction is aborted/,
+      );
+      const result = await Repo.transact(async (tx) => {
+        const refused = await tx.insert(duplicate(), { savepoint: true });
+        assert.ok(!refused.ok);
+        const bob = userChangeset(User.new(), { email: "bob@example.com" });
+        assert.ok((await tx.insert(bob, { savepoint: true })).ok);
+        return { ok: true, value: (await tx.all(User)).length } as const;
+      });
+      assert.deepEqual(result, { ok: true, value: 2 });
+      assert.ok(!(await Repo.insert(duplicate(), { savepoint: true })).ok);
+    });
+
+    test("a failed write on the test sandbox leaves it usable", async () => {
+      const sandboxed = await checkout(Repo);
+      try {
+        await sandboxed.repo.insertOrThrow(duplicate());
+        assert.ok(!(await sandboxed.repo.insert(duplicate())).ok);
+        assert.equal((await sandboxed.repo.all(User)).length, 1);
+      } finally {
+        await sandboxed.checkin();
+      }
+      assert.equal(await count(), 0);
     });
 
     test("rolls back an error result and returns it", async () => {

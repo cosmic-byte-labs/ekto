@@ -319,6 +319,7 @@ export function postgres(): Adapter {
     // The pool size of the Repo configuration Phoenix generates.
     defaultPoolSize: 10,
     arrayParameters: true,
+    abortsTransactionOnError: true,
     connect,
     ping,
     load: loadValue,
