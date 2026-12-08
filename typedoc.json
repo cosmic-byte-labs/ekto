@@ -53,8 +53,10 @@
     "notDocumented": false
   },
   "intentionallyNotExported": [
+    "src/association.ts:AlwaysLoaded",
     "src/association.ts:Empty",
     "src/association.ts:LoadedAssociation",
+    "src/association.ts:MaybeLoaded",
     "src/association.ts:Nested",
     "src/association.ts:PreloadValue",
     "src/association.ts:TableOf",

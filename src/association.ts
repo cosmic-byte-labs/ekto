@@ -481,6 +481,15 @@ type PreloadValue<DB, R> =
  * ```ts
  * repo.preload(users, ["profile", { posts: [(q) => q.orderBy("id"), "tags"] }]);
  * ```
+ *
+ * An association whose value is `undefined` is not preloaded, so a spec
+ * can be built with conditions; the property is then optional in the type
+ * of the records:
+ *
+ * ```ts
+ * const posts = await repo.preload(records, { author: withAuthor ? true : undefined });
+ * posts[0]?.author; // User | null | undefined
+ * ```
  */
 // biome-ignore lint/suspicious/noExplicitAny: the database type defaults to any, as for Repo
 export type PreloadSpec<S, DB = any> =
@@ -506,9 +515,29 @@ type UnionToIntersection<U> = (
 
 type Nested<V> = V extends readonly [unknown, infer P]
   ? P
-  : V extends true | ((...args: never[]) => unknown)
+  : V extends true | undefined | ((...args: never[]) => unknown)
     ? never
     : V;
+
+/** The associations of an object spec that are always preloaded. */
+type AlwaysLoaded<S, P> = {
+  [N in keyof P & AssociationName<S> as undefined extends P[N]
+    ? never
+    : N]: LoadedAssociation<S, N, Nested<P[N]>>;
+};
+
+/**
+ * The associations of an object spec whose value may be `undefined`, which
+ * are then not preloaded: optional properties. One that is only
+ * `undefined` adds nothing.
+ */
+type MaybeLoaded<S, P> = {
+  [N in keyof P & AssociationName<S> as undefined extends P[N]
+    ? [P[N]] extends [undefined]
+      ? never
+      : N
+    : never]?: LoadedAssociation<S, N, Nested<P[N]>>;
+};
 
 type LoadedAssociation<S, N, P> = AssociationsOf<S>[N &
   keyof AssociationsOf<S>] extends {
@@ -527,13 +556,15 @@ export type PreloadedFields<S, P> = [P] extends [never]
     : [P] extends [readonly (infer E)[]]
       ? UnionToIntersection<E extends unknown ? PreloadedFields<S, E> : never> &
           Empty
-      : {
-          [N in keyof P & AssociationName<S>]: LoadedAssociation<
-            S,
-            N,
-            Nested<P[N]>
-          >;
-        };
+      : undefined extends P[keyof P & AssociationName<S>]
+        ? AlwaysLoaded<S, P> & MaybeLoaded<S, P>
+        : {
+            [N in keyof P & AssociationName<S>]: LoadedAssociation<
+              S,
+              N,
+              Nested<P[N]>
+            >;
+          };
 
 /**
  * A record of `S` with the associations of preload spec `P` loaded, e.g.

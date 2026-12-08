@@ -282,6 +282,81 @@ describe("Repo.preload spec errors", () => {
     );
   });
 
+  test("skips associations whose value is undefined", async () => {
+    const post = load(Post, { id: 1, title: "a", author_id: null });
+    const flag = false as boolean;
+    const loaded = await Repo.preload(post, {
+      author: flag ? true : undefined,
+      comments: undefined,
+    });
+    assert.deepEqual({ ...loaded }, { ...post }, "nothing is loaded");
+    type _maybe = Expect<
+      Equal<(typeof loaded)["author"], Infer<typeof User> | null | undefined>
+    >;
+    type _never = Expect<
+      Equal<"comments" extends keyof typeof loaded ? true : false, false>
+    >;
+
+    type Mixed = Preloaded<
+      typeof Post,
+      { author: true; comments: "post" | undefined }
+    >;
+    type _always = Expect<Equal<Mixed["author"], Infer<typeof User> | null>>;
+    type _nested = Expect<
+      Equal<Mixed["comments"], Preloaded<typeof Comment, "post">[] | undefined>
+    >;
+  });
+
+  test("merges the types of loaded and preloaded associations", () => {
+    type P = Infer<typeof Post>;
+    type C = Infer<typeof Comment>;
+    type U = Infer<typeof User>;
+    const typed = async (
+      plain: P,
+      withComments: P & { comments: C[] },
+      withPosted: P & { comments: (C & { post: P | null })[]; author: U },
+    ) => {
+      const fresh = await Repo.preload(plain, "comments");
+      type _fresh = Expect<Equal<typeof fresh, P & { comments: C[] }>>;
+
+      // Comments with their post, into a post with comments.
+      const nested = await Repo.preload(withComments, { comments: "post" });
+      type _nested = Expect<
+        Equal<(typeof nested)["comments"], Preloaded<typeof Comment, "post">[]>
+      >;
+      const titles: string[] = nested.comments.map((c) => c.post?.title ?? "");
+
+      // What is loaded more deeply is kept.
+      const kept = await Repo.preload([withPosted], ["comments", "author"]);
+      type _kept = Expect<
+        Equal<
+          NonNullable<(typeof kept)[0]>["comments"],
+          (C & { post: P | null })[]
+        >
+      >;
+      type _one = Expect<Equal<NonNullable<(typeof kept)[0]>["author"], U>>;
+
+      // Both sides add to the records of an association.
+      const both = await Repo.preload(withPosted, {
+        comments: { post: "author" },
+        author: "posts",
+      });
+      const email: string | undefined =
+        both.comments[0]?.post?.author?.email ?? both.author?.posts[0]?.title;
+      type _nullable = Expect<
+        Equal<null extends (typeof both)["author"] ? true : false, true>
+      >;
+
+      // A forced preload replaces what was loaded.
+      const forced = await Repo.preload(withPosted, "comments", {
+        force: true,
+      });
+      type _forced = Expect<Equal<(typeof forced)["comments"], C[]>>;
+      return [titles, email];
+    };
+    assert.ok(typed);
+  });
+
   test("returns null and empty lists as they are, without queries", async () => {
     assert.equal(await Repo.preload(null, "author"), null);
     assert.deepEqual(await Repo.preload([] as (typeof post)[], "author"), []);

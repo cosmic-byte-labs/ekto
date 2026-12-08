@@ -648,16 +648,17 @@ export interface Repo<DB = any> {
   preload<
     R extends object | null,
     const P extends PreloadSpec<SchemaOf<NonNullable<R>>, DB>,
+    const O extends PreloadOptions = PreloadOptions,
   >(
     records: readonly R[],
     spec: P,
-    options?: PreloadOptions,
-  ): Promise<WithPreloads<R, P>[]>;
-  preload<R extends object, const P extends PreloadSpec<SchemaOf<R>, DB>>(
-    record: R,
-    spec: P,
-    options?: PreloadOptions,
-  ): Promise<R & PreloadedFields<SchemaOf<R>, P>>;
+    options?: O,
+  ): Promise<WithPreloads<R, P, O>[]>;
+  preload<
+    R extends object,
+    const P extends PreloadSpec<SchemaOf<R>, DB>,
+    const O extends PreloadOptions = PreloadOptions,
+  >(record: R, spec: P, options?: O): Promise<WithPreloads<R, P, O>>;
   preload<R extends object, const P extends PreloadSpec<SchemaOf<R>, DB>>(
     record: R | null,
     spec: P,
@@ -683,10 +684,55 @@ export interface Repo<DB = any> {
   ): Infer<S>;
 }
 
-/** A record (or null) with the associations of `P` loaded. */
-type WithPreloads<R, P> = R extends object
-  ? R & PreloadedFields<SchemaOf<R>, P>
+/**
+ * A record (or null) with the associations of `P` loaded. An association
+ * the record already has is merged with the preloaded one, as
+ * `Repo.preload` keeps it and runs its nested preloads: comments preloaded
+ * with their author into a post with comments are comments with an author,
+ * not the intersection of two arrays. With `force: true` it is reloaded,
+ * and has the type the preload gives it.
+ */
+type WithPreloads<R, P, O = PreloadOptions> = R extends object
+  ? O extends { readonly force: true }
+    ? Omit<R, keyof PreloadedFields<SchemaOf<R>, P>> &
+        PreloadedFields<SchemaOf<R>, P>
+    : MergeFields<R, PreloadedFields<SchemaOf<R>, P>>
   : R;
+
+/** `R` with the association properties `F`, merging those it already has. */
+type MergeFields<R, F> = [keyof R & keyof F] extends [never]
+  ? R & F
+  : Omit<R, keyof F> & {
+      [K in keyof F]: K extends keyof R ? MergeLoaded<R[K], F[K]> : F[K];
+    };
+
+/**
+ * The value of a property that a record has as `A` and a preload gives as
+ * `B`: the same for a field, and for an association the records of both,
+ * merged.
+ */
+type MergeLoaded<A, B> = [B] extends [A]
+  ? B
+  : [A] extends [B]
+    ? A
+    : A extends readonly (infer X)[]
+      ? B extends readonly (infer Y)[]
+        ? MergeRecord<X, Y>[]
+        : B
+      : MergeRecord<NonNullable<A>, NonNullable<B>> | Extract<B, null>;
+
+/** A record that has the properties of both `X` and `Y`. */
+type MergeRecord<X, Y> = [Y] extends [X]
+  ? Y
+  : [X] extends [Y]
+    ? X
+    : Omit<X, keyof Y> &
+        Omit<Y, keyof X> & {
+          [K in keyof X as K extends keyof Y ? K : never]: MergeLoaded<
+            X[K],
+            Y[K & keyof Y]
+          >;
+        };
 
 type Entries = readonly (readonly [string, unknown])[];
 type Values = Readonly<Record<string, unknown>>;

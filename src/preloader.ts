@@ -115,6 +115,8 @@ function normalize(spec: unknown, original: unknown, into: Preloads): Preloads {
     for (const item of spec) normalize(item, original, into);
   } else if (isPlainObject(spec)) {
     for (const [name, value] of Object.entries(spec)) {
+      // An undefined value leaves the association out (a conditional spec).
+      if (value === undefined) continue;
       if (value === true) {
         merge(into, name, undefined, new Map());
       } else if (typeof value === "function") {
