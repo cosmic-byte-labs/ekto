@@ -35,7 +35,8 @@ cs.getField("title"); // the change, or else the record's value
 ```
 
 `cast` keeps only the permitted fields and casts each value to the field's type; a value that
-cannot be cast gets an `"is invalid"` error. `change(record, changes)` builds a changeset from
+cannot be cast gets an `"is invalid"` error, whose metadata names the allowed values for an
+enum. `change(record, changes)` builds a changeset from
 trusted data without casting.
 
 Each error is a message template and its metadata, so it can be translated or reworded.

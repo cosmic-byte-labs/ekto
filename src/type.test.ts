@@ -292,6 +292,11 @@ describe("enumOf", () => {
     const role = enumOf(["admin", "member"]);
     assert.equal(castOk(role, "admin"), "admin");
     castFails(role, "owner");
+    assert.deepEqual(role.cast("owner"), {
+      ok: false,
+      meta: { validation: "inclusion", enum: ["admin", "member"] },
+    });
+    assert.deepEqual(role.load("owner"), { ok: false });
     assert.deepEqual(role.values, ["admin", "member"]);
     assert.equal(role.type, "string");
   });

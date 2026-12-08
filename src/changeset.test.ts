@@ -105,6 +105,17 @@ describe("cast", () => {
     assert.deepEqual(cs.changes, {});
   });
 
+  test("names the allowed values of an enum it cannot cast", () => {
+    const cs = cast(User.new(), { role: "owner" }, ["role"]);
+    assert.deepEqual(errorsOf(cs), [
+      [
+        "role",
+        "is invalid",
+        { validation: "inclusion", enum: ["admin", "member"], type: "string" },
+      ],
+    ]);
+  });
+
   test("takes a custom message", () => {
     const cs = cast(User.new(), { age: "x" }, ["age"], {
       message: (field, meta) => `${field} is not a ${String(meta.type)}`,

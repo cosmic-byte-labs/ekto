@@ -743,7 +743,8 @@ export interface CastOptions {
  * - Empty values (`""`, after trimming leading whitespace) become the field's
  *   default, usually `null`.
  * - Values that cannot be cast add an `"is invalid"` error with
- *   `{ validation: "cast", type }`.
+ *   `{ validation: "cast", type }`, or with what the type adds: an enum gives
+ *   `{ validation: "inclusion", enum, type }`.
  *
  * `data` is a schema record or an existing changeset, whose changes are kept.
  */

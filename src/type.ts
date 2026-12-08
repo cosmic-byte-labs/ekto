@@ -705,12 +705,18 @@ export function enumOf<const V extends string>(
 ): EnumType<V> {
   if (values.length === 0) throw new TypeError("enum needs at least one value");
   const allowed = new Set<string>(values);
+  const listed = Object.freeze([...values]);
   const same = (value: unknown): CastResult<V> =>
     typeof value === "string" && allowed.has(value) ? ok(value as V) : error();
+  // As Ecto.Enum, a failed cast names the allowed values.
+  const meta = { validation: "inclusion", enum: listed };
   return {
     type: "string",
-    values: Object.freeze([...values]),
-    cast: same,
+    values: listed,
+    cast: (value) => {
+      const result = same(value);
+      return result.ok ? result : error({ meta });
+    },
     load: same,
     dump: same,
     equal: Object.is,
