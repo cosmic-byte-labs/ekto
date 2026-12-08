@@ -95,6 +95,124 @@ class Tagged extends schema("pl_posts", { id: t.id(), title: t.string() }) {
   };
 }
 
+/** Associations with conditions and an order, over the same tables. */
+class Picky extends schema("pl_users", { id: t.id(), email: t.string() }) {
+  static associations = {
+    posts: hasMany(() => PickyPost, {
+      foreignKey: "author_id",
+      where: { title: { in: ["a1", "a2", "p1"] }, author_id: { not: null } },
+      preloadOrder: { title: "desc", id: "asc" },
+    }),
+    drafts: hasMany(() => PickyPost, {
+      foreignKey: "author_id",
+      where: { title: null },
+    }),
+    profile: hasOne(() => Profile, {
+      foreignKey: "user_id",
+      where: { id: 0 },
+    }),
+  };
+}
+
+class PickyPost extends schema("pl_posts", {
+  id: t.id(),
+  title: t.string(),
+  author_id: t.integer({ nullable: true }),
+}) {
+  static associations = {
+    author: belongsTo(() => Picky, {
+      foreignKey: "author_id",
+      where: { email: { in: ["ann@x", "u1@x"] } },
+    }),
+    tags: manyToMany(() => Tag, {
+      joinThrough: "pl_posts_tags",
+      joinKeys: { post_id: "id", tag_id: "id" },
+      where: { name: { in: ["blue", "t1"] } },
+      preloadOrder: { name: "asc" },
+    }),
+  };
+}
+
+/**
+ * The `where` and `preloadOrder` of associations apply to preloads and to
+ * `Repo.assoc`, for the given Repo, whose first user has posts.
+ */
+async function appliesWhereAndOrder(
+  Repo: Repo<DB>,
+  queries: QueryEvent[],
+): Promise<void> {
+  const users = await Repo.all(
+    Picky,
+    Repo.kysely.selectFrom("pl_users").selectAll().orderBy("id").limit(2),
+  );
+  const all = await Repo.all(
+    PickyPost,
+    Repo.kysely.selectFrom("pl_posts").selectAll().orderBy("id"),
+  );
+  const allowed = ["a1", "a2", "p1"];
+  const expected = (id: number, compare: (a: string, b: string) => number) =>
+    all
+      .filter((post) => post.author_id === id && allowed.includes(post.title))
+      .map((post) => post.title)
+      .sort(compare);
+
+  queries.length = 0;
+  const loaded = await Repo.preload(users, ["posts", "drafts", "profile"], {
+    inParallel: false,
+  });
+  assert.deepEqual(
+    loaded.map((user) => user.posts.map((post) => post.title)),
+    users.map((user) => expected(user.id, (a, b) => b.localeCompare(a))),
+    "has many: filtered by the where, in the preload order",
+  );
+  assert.ok((loaded[0]?.posts.length ?? 0) > 0);
+  assert.match(
+    queries[0]?.sql ?? "",
+    /"pl_posts"\."author_id" is not null order by "pl_posts"\."title" desc, "pl_posts"\."id" asc$/,
+  );
+  assert.deepEqual(
+    loaded.map((user) => [user.drafts, user.profile]),
+    users.map(() => [[], null]),
+    "IS NULL and = conditions",
+  );
+
+  queries.length = 0;
+  const [own] = await Repo.preload(users, {
+    posts: (q) => q.orderBy("title", "asc"),
+  });
+  assert.deepEqual(
+    own?.posts.map((post) => post.title),
+    expected(own?.id ?? 0, (a, b) => a.localeCompare(b)),
+    "the order of the preload's query replaces the preload order",
+  );
+  assert.doesNotMatch(queries[0]?.sql ?? "", /desc/);
+
+  const [first] = users;
+  assert.ok(first);
+  const viaAssoc = await Repo.all(Repo.assoc(first, "posts"));
+  assert.deepEqual(
+    viaAssoc.map((post) => post.title).sort(),
+    expected(first.id, (a, b) => a.localeCompare(b)),
+    "Repo.assoc applies the where",
+  );
+
+  const posts = await Repo.preload(all, ["author", "tags"]);
+  assert.deepEqual(
+    posts.map((post) => post.author?.email ?? null),
+    all.map((post) => (post.author_id === 1 ? users[0]?.email : null)),
+    "belongs to: a record that does not meet the where is not loaded",
+  );
+  const names = posts.flatMap((post) => post.tags.map((tag) => tag.name));
+  const unfiltered = (await Repo.preload(await Repo.all(Post), "tags")).flatMap(
+    (post) => post.tags,
+  );
+  assert.ok(names.length > 0 && names.length < unfiltered.length);
+  assert.ok(
+    names.every((name) => name === "blue" || name === "t1"),
+    "many to many: filtered by the where",
+  );
+}
+
 /**
  * A preload query sets the virtual fields it selects, loaded with their
  * types (SQLite gives 0 and 1 for a boolean), for the given Repo.
@@ -222,6 +340,30 @@ describe("Repo.assoc queries", () => {
       /where "pl_posts_tags"\."post_id" = \$1$/,
       "one key is compared with =",
     );
+  });
+
+  test("add the conditions of the association's where", () => {
+    const user = load(Picky, { id: 1, email: "a" });
+    assert.deepEqual(Repo.toSql(Repo.assoc(user, "posts")), {
+      sql:
+        'select "pl_posts"."id", "pl_posts"."title", "pl_posts"."author_id" from "pl_posts" ' +
+        'where "pl_posts"."author_id" = $1 and "pl_posts"."title" = any($2) ' +
+        'and "pl_posts"."author_id" is not null',
+      params: [1, ["a1", "a2", "p1"]],
+    });
+    assert.match(
+      Repo.toSql(Repo.assoc(user, "drafts")).sql,
+      /where "pl_posts"\."author_id" = \$1 and "pl_posts"\."title" is null$/,
+    );
+    assert.deepEqual(Repo.toSql(Repo.assoc(user, "profile")).params, [1, 0]);
+    const picky = load(PickyPost, { id: 5, title: "x", author_id: 1 });
+    assert.deepEqual(Repo.toSql(Repo.assoc(picky, "tags")), {
+      sql:
+        'select "pl_tags"."id", "pl_tags"."name" from "pl_tags" ' +
+        'inner join "pl_posts_tags" on "pl_posts_tags"."tag_id" = "pl_tags"."id" ' +
+        'where "pl_posts_tags"."post_id" = $1 and "pl_tags"."name" = any($2)',
+      params: [5, ["blue", "t1"]],
+    });
   });
 
   test("match nothing when no record has a key", () => {
@@ -528,6 +670,10 @@ describe("Repo.preload on Postgres", { skip: skipWithoutPg }, () => {
     await setsVirtualFields(Repo, queries);
   });
 
+  test("associations apply their where and preloadOrder", async () => {
+    await appliesWhereAndOrder(Repo, queries);
+  });
+
   test("a refined query must keep every column", async () => {
     await assert.rejects(
       Repo.preload(await users(), {
@@ -784,6 +930,7 @@ describe("Repo.preload on SQLite", () => {
     "CREATE TABLE pl_posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author_id INTEGER)",
     "CREATE TABLE pl_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
     "CREATE TABLE pl_posts_tags (post_id INTEGER NOT NULL, tag_id INTEGER NOT NULL)",
+    "CREATE TABLE pl_profiles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL)",
   ];
 
   /** A Repo on a database of 7 users with a post and a tag each. */
@@ -833,6 +980,15 @@ describe("Repo.preload on SQLite", () => {
     const { Repo, queries } = await connect();
     try {
       await setsVirtualFields(Repo, queries);
+    } finally {
+      await Repo.stop();
+    }
+  });
+
+  test("associations apply their where and preloadOrder", async () => {
+    const { Repo, queries } = await connect();
+    try {
+      await appliesWhereAndOrder(Repo, queries);
     } finally {
       await Repo.stop();
     }

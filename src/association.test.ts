@@ -84,6 +84,41 @@ describe("association reflection", () => {
     assert.equal(associations(Tag).size, 0);
   });
 
+  test("resolves where and preloadOrder", () => {
+    class Owner extends schema("owners", { id: t.id() }) {
+      static associations = {
+        posts: hasMany(() => Post, {
+          foreignKey: "author_id",
+          where: {
+            title: "a",
+            author_id: { not: null },
+            id: { in: [1, 2] },
+          },
+          preloadOrder: { title: "desc", id: "asc" },
+        }),
+        orphans: hasMany(() => Post, {
+          foreignKey: "author_id",
+          where: { author_id: null },
+        }),
+      };
+    }
+    const posts = association(Owner, "posts");
+    assert.deepEqual(posts.where, [
+      { field: "title", op: "=", value: "a" },
+      { field: "author_id", op: "is not", value: null },
+      { field: "id", op: "in", value: [1, 2] },
+    ]);
+    assert.deepEqual(posts.preloadOrder, [
+      ["title", "desc"],
+      ["id", "asc"],
+    ]);
+    assert.deepEqual(association(Owner, "orphans").where, [
+      { field: "author_id", op: "is", value: null },
+    ]);
+    assert.deepEqual(association(Post, "author").where, []);
+    assert.deepEqual(association(Post, "tags").preloadOrder, []);
+  });
+
   test("throws for an unknown association", () => {
     assert.throws(
       () => association(Post, "nope"),
@@ -218,6 +253,78 @@ describe("association reflection", () => {
             };
           },
         /schema a does not have the field password/,
+      ],
+      [
+        () =>
+          class extends schema("a", { id: t.id() }) {
+            static associations = {
+              posts: hasMany(() => Post, {
+                foreignKey: "author_id",
+                where: { nope: 1 },
+              }),
+            };
+          },
+        /associated schema posts does not have the field nope used by the where of association posts of schema a/,
+      ],
+      [
+        () =>
+          class extends schema("a", { id: t.id() }) {
+            static associations = {
+              posts: hasMany(() => Post, {
+                foreignKey: "author_id",
+                where: { title: { in: [] } },
+              }),
+            };
+          },
+        /the where of association posts of schema a expects for title a value, null, \{ in: \[\.\.\.\] \} with values or \{ not: null \}/,
+      ],
+      [
+        () =>
+          class extends schema("a", { id: t.id() }) {
+            static associations = {
+              posts: hasMany(() => Post, {
+                foreignKey: "author_id",
+                where: { title: undefined },
+              }),
+            };
+          },
+        /compares title with undefined; use null for IS NULL/,
+      ],
+      [
+        () =>
+          class extends schema("a", { id: t.id() }) {
+            static associations = {
+              posts: hasMany(() => Post, {
+                foreignKey: "author_id",
+                where: ["title"] as never,
+              }),
+            };
+          },
+        /expected where for association posts of schema a to be an object of fields and values/,
+      ],
+      [
+        () =>
+          class extends schema("a", { id: t.id() }) {
+            static associations = {
+              posts: hasMany(() => Post, {
+                foreignKey: "author_id",
+                preloadOrder: { nope: "asc" },
+              }),
+            };
+          },
+        /associated schema posts does not have the field nope used by the preloadOrder of association posts of schema a/,
+      ],
+      [
+        () =>
+          class extends schema("a", { id: t.id() }) {
+            static associations = {
+              posts: hasMany(() => Post, {
+                foreignKey: "author_id",
+                preloadOrder: { title: "up" as never },
+              }),
+            };
+          },
+        /the preloadOrder of association posts of schema a expects "asc" or "desc" for title, got: 'up'/,
       ],
     ];
     for (const [define, error] of cases) {

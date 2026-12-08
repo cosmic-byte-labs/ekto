@@ -8,7 +8,12 @@
  */
 
 import { inspect } from "node:util";
-import { type Kysely, type SelectQueryBuilder, sql } from "kysely";
+import {
+  type Kysely,
+  type SelectQueryBuilder,
+  type SelectQueryNode,
+  sql,
+} from "kysely";
 import { association, type Reflection } from "./association.ts";
 import { schemaQuery } from "./query.ts";
 import { type AnySchema, getMeta, putMeta } from "./schema.ts";
@@ -323,9 +328,10 @@ async function fetch(
       `the preload query for ${reflection.name} must return a Kysely select query, got: ${inspect(refined)}`,
     );
   }
+  const ordered = preloadOrder(reflection, refined);
   const rows: Row[] = [];
-  for (const batch of batches(context, refined, ids)) {
-    const query = filter(context, reflection, refined, batch, true);
+  for (const batch of batches(context, reflection, ordered, ids)) {
+    const query = filter(context, reflection, ordered, batch, true);
     rows.push(...(await context.rows(query, related.source)));
   }
   return rows.map((row) => {
@@ -348,12 +354,31 @@ async function fetch(
 }
 
 /**
+ * Orders a preload query by the association's `preloadOrder`, unless the
+ * query has an order of its own (Ecto's `add_preload_order`).
+ */
+function preloadOrder(reflection: Reflection, query: AnyQuery): AnyQuery {
+  const { related, preloadOrder: order } = reflection;
+  const node = query.toOperationNode() as SelectQueryNode;
+  if (order.length === 0 || (node.orderBy?.items.length ?? 0) > 0) {
+    return query;
+  }
+  return order.reduce<AnyQuery>(
+    (q, [field, direction]) =>
+      q.orderBy(`${related.source}.${field}`, direction),
+    query,
+  );
+}
+
+/**
  * The owner keys in batches that fit in a statement of the database, when
  * it limits the parameters of one (`Adapter.maxParameters`) and each key is
- * a parameter. The parameters of the refined query count too.
+ * a parameter. The parameters of the refined query and of the association's
+ * `where` count too.
  */
 function batches(
   context: PreloadContext,
+  reflection: Reflection,
   refined: AnyQuery,
   ids: readonly unknown[],
 ): readonly (readonly unknown[])[] {
@@ -361,7 +386,19 @@ function batches(
   if (max === undefined || context.arrayParameters || ids.length <= max / 2) {
     return [ids];
   }
-  const size = Math.max(1, max - refined.compile().parameters.length);
+  const taken =
+    refined.compile().parameters.length +
+    reflection.where.reduce(
+      (count, condition) =>
+        count +
+        (condition.op === "in"
+          ? condition.value.length
+          : condition.op === "="
+            ? 1
+            : 0),
+      0,
+    );
+  const size = Math.max(1, max - taken);
   const result: unknown[][] = [];
   for (let i = 0; i < ids.length; i += size) {
     result.push(ids.slice(i, i + size));
@@ -386,7 +423,8 @@ function baseQuery(context: PreloadContext, related: AnySchema): AnyQuery {
 /**
  * Filters a query of the related schema to the given owner keys (Ecto's
  * `assoc_query`). For a many-to-many association, it joins the join table,
- * and selects the owner key when `selectOwner` is set.
+ * and selects the owner key when `selectOwner` is set. The conditions of
+ * the association's `where` are added.
  */
 function filter(
   context: PreloadContext,
@@ -408,12 +446,49 @@ function filter(
       `${join.source}.${join.ownerKey}`,
       values,
     );
+    const filtered = conditions(context, reflection, joined, related.source);
     return selectOwner
-      ? joined.select(`${join.source}.${join.ownerKey} as ${OWNER_KEY}`)
-      : joined;
+      ? filtered.select(`${join.source}.${join.ownerKey} as ${OWNER_KEY}`)
+      : filtered;
   }
   const values = ids.map((id) => relatedParam(context, reflection, id));
-  return keyIn(context, query, `${related.source}.${relatedKey}`, values);
+  return conditions(
+    context,
+    reflection,
+    keyIn(context, query, `${related.source}.${relatedKey}`, values),
+    related.source,
+  );
+}
+
+/**
+ * Adds the conditions of the association's `where` to a query of the
+ * related schema, whose table is `table` in the query. Their values are
+ * cast and dumped as those of the fields they are compared with.
+ */
+function conditions(
+  context: PreloadContext,
+  reflection: Reflection,
+  query: AnyQuery,
+  table: string,
+): AnyQuery {
+  const { related } = reflection;
+  let result = query;
+  for (const { field, op, value } of reflection.where) {
+    const column = `${table}.${field}`;
+    if (op === "=") {
+      result = result.where(column, "=", context.param(related, field, value));
+    } else if (op === "in") {
+      result = keyIn(
+        context,
+        result,
+        column,
+        value.map((item) => context.param(related, field, item)),
+      );
+    } else {
+      result = result.where(column, op, null);
+    }
+  }
+  return result;
 }
 
 /**

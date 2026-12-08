@@ -652,6 +652,26 @@ transaction; `{ inParallel: false }` runs them one after another, on one connect
 the associated records, a `from(Post)` query to refine and run:
 `repo.all(repo.assoc(user, "posts").orderBy("id"))` loads posts.
 
+An association can filter and order its records itself (Ecto's `:where` and `:preload_order`):
+
+```ts
+class Post extends schema("posts", { id: t.id(), title: t.string() }) {
+  static associations = {
+    comments: hasMany(() => Comment, {
+      foreignKey: "post_id",
+      where: { status: { in: ["public", "pinned"] }, deleted_at: null },
+      preloadOrder: { pinned_at: "desc", id: "asc" },
+    }),
+  };
+}
+```
+
+`where` takes fields of the related schema: a value is compared with `=`, `null` with `IS NULL`,
+`{ in: [...] }` with a list and `{ not: null }` with `IS NOT NULL`. All four kinds of association
+take it, and both preloads and `repo.assoc` apply it; `buildAssoc` does not set its values.
+`preloadOrder`, of `hasMany` and `manyToMany`, orders the records of a preload, unless the
+preload's own query has an order.
+
 The query a refinement receives selects the columns of the related schema's fields, as
 `from(Schema)` does. A column it selects under the name of a virtual field sets that field,
 loaded with the field's type.

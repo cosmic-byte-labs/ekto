@@ -33,6 +33,7 @@
  * at compile time), since the related schema is only known then.
  */
 
+import { inspect } from "node:util";
 import type { Selectable, SelectQueryBuilder } from "kysely";
 import {
   type AnyField,
@@ -47,10 +48,33 @@ import {
 /** Whether an association holds one record or a list. */
 export type Cardinality = "one" | "many";
 
+/**
+ * Conditions on the related records of an association (Ecto's `:where`),
+ * by field of the related schema. A value is compared with `=`, `null`
+ * with `IS NULL`, `{ in: [...] }` with a list of values and
+ * `{ not: null }` with `IS NOT NULL`:
+ *
+ * ```ts
+ * hasMany(() => Comment, {
+ *   foreignKey: "post_id",
+ *   where: { status: { in: ["public", "pinned"] }, deleted_at: null },
+ * });
+ * ```
+ */
+export type AssociationWhere = Readonly<Record<string, unknown>>;
+
+/**
+ * The order in which an association is preloaded (Ecto's
+ * `:preload_order`): the direction by field of the related schema, in the
+ * order of the keys, e.g. `{ position: "asc", inserted_at: "desc" }`.
+ */
+export type PreloadOrder = Readonly<Record<string, "asc" | "desc">>;
+
 interface AssociationBase<C extends Cardinality, R> {
   readonly cardinality: C;
   /** A function returning the related schema. */
   readonly related: () => R;
+  readonly where: AssociationWhere | undefined;
 }
 
 /** See `belongsTo()`. */
@@ -65,6 +89,7 @@ export interface HasMany<R = AnySchema> extends AssociationBase<"many", R> {
   readonly kind: "hasMany";
   readonly foreignKey: string;
   readonly references: string | undefined;
+  readonly preloadOrder: PreloadOrder | undefined;
 }
 
 /** See `hasOne()`. */
@@ -79,6 +104,7 @@ export interface ManyToMany<R = AnySchema> extends AssociationBase<"many", R> {
   readonly kind: "manyToMany";
   readonly joinThrough: string;
   readonly joinKeys: Readonly<Record<string, string>>;
+  readonly preloadOrder: PreloadOrder | undefined;
 }
 
 /** An association definition, as declared in a schema's `associations`. */
@@ -104,10 +130,16 @@ function define<A extends Association<unknown>>(association: A): A {
  *   association name followed by `_id`
  * @param options.references the related schema's field it refers to;
  *   defaults to `id`
+ * @param options.where conditions the related record must meet too; see
+ *   {@link AssociationWhere}
  */
 export function belongsTo<R>(
   related: () => R,
-  options: { readonly foreignKey?: string; readonly references?: string } = {},
+  options: {
+    readonly foreignKey?: string;
+    readonly references?: string;
+    readonly where?: AssociationWhere;
+  } = {},
 ): BelongsTo<R> {
   return define({
     kind: "belongsTo",
@@ -115,6 +147,7 @@ export function belongsTo<R>(
     related,
     foreignKey: options.foreignKey,
     references: options.references ?? "id",
+    where: options.where,
   });
 }
 
@@ -125,10 +158,21 @@ export function belongsTo<R>(
  *   Required: Ecto derives it from the module name, which ekto does not have.
  * @param options.references the field of this schema it refers to; defaults
  *   to the primary key
+ * @param options.where conditions the related records must meet too
+ *   (Ecto's `:where`), applied by `Repo.preload` and `Repo.assoc`; see
+ *   {@link AssociationWhere}. `buildAssoc` does not set them.
+ * @param options.preloadOrder the order of the records when preloaded
+ *   (Ecto's `:preload_order`), unless the preload's own query orders them;
+ *   see {@link PreloadOrder}
  */
 export function hasMany<R>(
   related: () => R,
-  options: { readonly foreignKey: string; readonly references?: string },
+  options: {
+    readonly foreignKey: string;
+    readonly references?: string;
+    readonly where?: AssociationWhere;
+    readonly preloadOrder?: PreloadOrder;
+  },
 ): HasMany<R> {
   return define({
     kind: "hasMany",
@@ -136,13 +180,22 @@ export function hasMany<R>(
     related,
     foreignKey: options.foreignKey,
     references: options.references,
+    where: options.where,
+    preloadOrder: options.preloadOrder,
   });
 }
 
-/** Like `hasMany`, for at most one related record (Ecto's `has_one/3`). */
+/**
+ * Like `hasMany`, for at most one related record (Ecto's `has_one/3`). It
+ * takes `where` too, and no `preloadOrder`.
+ */
 export function hasOne<R>(
   related: () => R,
-  options: { readonly foreignKey: string; readonly references?: string },
+  options: {
+    readonly foreignKey: string;
+    readonly references?: string;
+    readonly where?: AssociationWhere;
+  },
 ): HasOne<R> {
   return define({
     kind: "hasOne",
@@ -150,6 +203,7 @@ export function hasOne<R>(
     related,
     foreignKey: options.foreignKey,
     references: options.references,
+    where: options.where,
   });
 }
 
@@ -161,12 +215,18 @@ export function hasOne<R>(
  *   this schema and the field it refers to, then the column referring to the
  *   related schema and its field, e.g. `{ post_id: "id", tag_id: "id" }`.
  *   Required, as Ecto derives them from module names.
+ * @param options.where conditions the related records must meet too, as
+ *   for `hasMany`
+ * @param options.preloadOrder the order of the records when preloaded, as
+ *   for `hasMany`
  */
 export function manyToMany<R>(
   related: () => R,
   options: {
     readonly joinThrough: string | AnySchema;
     readonly joinKeys: Readonly<Record<string, string>>;
+    readonly where?: AssociationWhere;
+    readonly preloadOrder?: PreloadOrder;
   },
 ): ManyToMany<R> {
   const { joinThrough } = options;
@@ -177,6 +237,8 @@ export function manyToMany<R>(
     joinThrough:
       typeof joinThrough === "string" ? joinThrough : joinThrough.source,
     joinKeys: Object.freeze({ ...options.joinKeys }),
+    where: options.where,
+    preloadOrder: options.preloadOrder,
   });
 }
 
@@ -207,7 +269,32 @@ export interface Reflection {
         readonly relatedKey: string;
       }
     | undefined;
+  /** The conditions of the association's `where`, on the related schema. */
+  readonly where: readonly Condition[];
+  /** The association's `preloadOrder`: fields of the related schema. */
+  readonly preloadOrder: readonly (readonly [
+    field: string,
+    direction: "asc" | "desc",
+  ])[];
 }
+
+/** One condition of an association's `where`, checked. */
+export type Condition =
+  | {
+      readonly field: string;
+      readonly op: "=";
+      readonly value: unknown;
+    }
+  | {
+      readonly field: string;
+      readonly op: "in";
+      readonly value: readonly unknown[];
+    }
+  | {
+      readonly field: string;
+      readonly op: "is" | "is not";
+      readonly value: null;
+    };
 
 const reflections = new WeakMap<object, ReadonlyMap<string, Reflection>>();
 
@@ -280,6 +367,13 @@ function reflectOne(
     cardinality: definition.cardinality,
     owner,
     related,
+    where: conditions(owner, name, related, definition.where),
+    preloadOrder: preloadOrder(
+      owner,
+      name,
+      related,
+      "preloadOrder" in definition ? definition.preloadOrder : undefined,
+    ),
   };
   switch (definition.kind) {
     case "belongsTo": {
@@ -356,6 +450,90 @@ function reflectOne(
       };
     }
   }
+}
+
+/** The conditions of an association's `where` option, checked. */
+function conditions(
+  owner: AnySchema,
+  name: string,
+  related: AnySchema,
+  where: unknown,
+): readonly Condition[] {
+  if (where === undefined) return [];
+  const of = `association ${name} of schema ${owner.source}`;
+  if (!isPlainObject(where)) {
+    throw new TypeError(
+      `expected where for ${of} to be an object of fields and values, got: ${inspect(where)}`,
+    );
+  }
+  return Object.entries(where).map(([field, value]): Condition => {
+    requireField(
+      related,
+      field,
+      `associated schema ${related.source} does not have the field ${field} used by the where of ${of}`,
+    );
+    if (value === null) return { field, op: "is", value };
+    if (value === undefined || !isPlainObject(value)) {
+      if (value === undefined) {
+        throw new TypeError(
+          `the where of ${of} compares ${field} with undefined; use null for IS NULL`,
+        );
+      }
+      return { field, op: "=", value };
+    }
+    const keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] === "not" && value.not === null) {
+      return { field, op: "is not", value: null };
+    }
+    if (
+      keys.length === 1 &&
+      keys[0] === "in" &&
+      Array.isArray(value.in) &&
+      value.in.length > 0 &&
+      value.in.every((item) => item !== null && item !== undefined)
+    ) {
+      return { field, op: "in", value: Object.freeze([...value.in]) };
+    }
+    throw new TypeError(
+      `the where of ${of} expects for ${field} a value, null, { in: [...] } ` +
+        `with values or { not: null }, got: ${inspect(value)}`,
+    );
+  });
+}
+
+/** An association's `preloadOrder` option, checked. */
+function preloadOrder(
+  owner: AnySchema,
+  name: string,
+  related: AnySchema,
+  order: unknown,
+): Reflection["preloadOrder"] {
+  if (order === undefined) return [];
+  const of = `association ${name} of schema ${owner.source}`;
+  if (!isPlainObject(order)) {
+    throw new TypeError(
+      `expected preloadOrder for ${of} to be an object of fields and directions, got: ${inspect(order)}`,
+    );
+  }
+  return Object.entries(order).map(([field, direction]) => {
+    requireField(
+      related,
+      field,
+      `associated schema ${related.source} does not have the field ${field} used by the preloadOrder of ${of}`,
+    );
+    if (direction !== "asc" && direction !== "desc") {
+      throw new TypeError(
+        `the preloadOrder of ${of} expects "asc" or "desc" for ${field}, got: ${inspect(direction)}`,
+      );
+    }
+    return [field, direction] as const;
+  });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function relatedKey(related: AnySchema, key: string): string {
