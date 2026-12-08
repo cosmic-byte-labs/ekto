@@ -124,3 +124,59 @@ tests. Change the following content in your `package.json`:
 
 with an `ekto.config.ts` that chooses the database as the repo does. ekto does not create
 databases: create the test database once with `createdb myapp_test`.
+
+## Checking schemas against the database
+
+A schema says what the columns of its table hold, and TypeScript takes its word for it: a field
+declared `t.string()` gives records a `string`, even when the column may be `null`. Nothing
+compares the two when the application runs, so a schema and a migration can drift apart without
+a test failing. `ekto check` compares them:
+
+```bash
+ekto check
+```
+
+```text
+error   users.name: the column may be null, but the field is not nullable
+warning posts.title: the field is nullable, but the column is NOT NULL
+2 schemas checked: 1 error, 1 warning
+```
+
+For every stored field of every schema it checks that the table and the column exist, that the
+column's type can hold the field's values, and that both agree on `null`. It exits with 1 when
+there is an error, so it can run after the migrations and before the tests:
+
+```json
+{
+  "scripts": {
+    "test": "NODE_ENV=test ekto migrate && NODE_ENV=test ekto check && NODE_ENV=test node --test"
+  }
+}
+```
+
+The schemas are those exported by the modules in the config's `schemasFolder` (`src/schemas` by
+default; test files are skipped), the config's `schemas: [User, Post]` when it lists them, or the
+files and folders you name: `ekto check src/accounts src/blog/post.ts`. A schema may cover only
+some of its table's columns; `--strict` wants a field for every column.
+
+The same check is a function, {@link ekto!checkSchemas | checkSchemas}, for a test of your own:
+
+```ts
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkSchemas } from "ekto";
+import { Person } from "../src/person.ts";
+import { repo } from "../src/repo.ts";
+
+test("schemas match their tables", async () => {
+  const mismatches = await checkSchemas(repo, [Person]);
+  assert.deepEqual(
+    mismatches.filter((mismatch) => mismatch.severity === "error"),
+    [],
+  );
+});
+```
+
+Each mismatch has a `kind` (`missingTable`, `missingColumn`, `incompatibleType`, `nullability`
+or, with `{ strict: true }`, `extraColumn`), the `schema`, `table` and `column` it is about, and
+a `message`.

@@ -56,6 +56,8 @@ not on the npm registry: install it from the release tarball (see [Install](#ins
   forms that don't map one to one to a table.
 - [Dynamic queries](guides/howtos/dynamic-queries.md): building conditions and ordering from
   user input.
+- [Preloading associations](guides/howtos/preloading-associations.md): loading associated
+  records with a query, from a join, through other associations or with a loader of your own.
 - [Self-referencing many to many](guides/howtos/self-referencing-many-to-many.md): records
   related to records of the same table.
 - [Test factories](guides/howtos/test-factories.md): building and inserting test data.

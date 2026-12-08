@@ -16,6 +16,7 @@
     "guides/howtos/constraints-and-upserts.md",
     "guides/howtos/data-mapping-and-validation.md",
     "guides/howtos/dynamic-queries.md",
+    "guides/howtos/preloading-associations.md",
     "guides/howtos/self-referencing-many-to-many.md",
     "guides/howtos/test-factories.md",
     "guides/testing/testing-with-ekto.md",
