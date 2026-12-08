@@ -191,7 +191,6 @@ SQL-shaped, with no second query API to learn.
 - You are on a Node version before 24.3.
 - You want nested writes, where saving a parent saves its children. ekto does not write
   associations through the parent: you insert them yourself, usually in a `Multi`.
-- You want something with years of production use behind it. ekto is at 1.0 and young.
 
 ## Status
 
