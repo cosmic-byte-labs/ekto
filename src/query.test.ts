@@ -12,6 +12,7 @@ import {
   autoJoin,
   belongsTo,
   hasMany,
+  hasOne,
   joined,
   manyToMany,
   type PreloadQuery,
@@ -97,6 +98,17 @@ class Fan extends schema("q_users", { id: t.id(), email: t.string() }) {
       where: { views: 0 },
     }),
     friend: belongsTo(() => Fan, { foreignKey: "id" }),
+    notes: hasMany(() => Note, { foreignKey: "user_id" }),
+    note: hasOne(() => Note, { foreignKey: "user_id" }),
+    loose: hasMany(() => Keyless, { foreignKey: "id", references: "id" }),
+  };
+}
+
+/** The users without a primary key, with their posts. */
+class Loose extends schema("q_users", { id: t.integer(), email: t.string() }) {
+  static associations = {
+    posts: hasMany(() => Entry, { foreignKey: "user_id", references: "id" }),
+    post: belongsTo(() => Note, { foreignKey: "id" }),
   };
 }
 
@@ -1039,6 +1051,150 @@ function suite(
       );
     });
 
+    test("autoJoin preloads hasMany, hasOne and manyToMany associations, merging the rows of a record", async () => {
+      const cy = await repo.insertOrThrow(
+        change(User.new(), { email: "cy@x" }),
+      );
+      for (const post of await repo.all(from(Entry))) {
+        await repo.exec(
+          sql`INSERT INTO q_likes (user_id, post_id) VALUES (${bob.id}, ${post.id})`,
+        );
+      }
+      const query = from(Fan, {
+        preload: { notes: autoJoin(), liked: autoJoin(), ecto: autoJoin() },
+      }).orderBy("q_users.id");
+      events.length = 0;
+      const fans = await repo.all(query);
+      assert.equal(events.length, 1, "one query for everything");
+      assert.deepEqual(
+        fans.map((f) => [
+          f.email,
+          f.notes.map((n) => n.title).sort(),
+          f.liked.map((e) => e.title),
+          f.ecto.map((e) => e.title),
+        ]),
+        [
+          ["ann@x", ["Ecto", "Elixir"], [], ["Ecto"]],
+          // The where of liked (views: 0) lets one of the three through.
+          ["bob@x", ["Kysely"], ["Kysely"], []],
+          ["cy@x", [], [], []],
+        ],
+      );
+      type _notes = Expect<
+        Equal<(typeof fans)[number]["notes"], Infer<typeof Note>[]>
+      >;
+      assert.equal(getMeta(fans[0]?.notes[0] as object)?.schema, Note);
+      assert.match(
+        repo.toSql(query).sql,
+        /left join "q_likes" as "__ekto_j1__through" on "__ekto_j1__through"\."user_id" = "q_users"\."id" left join "q_posts" as "__ekto_j1" on "__ekto_j1"\."id" = "__ekto_j1__through"\."post_id" and "__ekto_j1"\."views" = /,
+      );
+
+      // What does not load the records counts them, not their rows.
+      assert.equal(await repo.aggregate(query.clearOrderBy(), "count"), 3);
+      // one and oneOrThrow count the records after merging their rows.
+      const one = await repo.oneOrThrow(
+        query.where("q_users.email", "=", "ann@x"),
+      );
+      assert.equal(one.notes.length, 2);
+      await assert.rejects(
+        repo.one(query),
+        (error: unknown) =>
+          error instanceof MultipleResultsError && error.count === 3,
+      );
+
+      // hasOne: the record of the last row.
+      const ones = await repo.all(
+        from(Fan, { preload: { note: autoJoin() } })
+          .orderBy("q_users.id")
+          .orderBy("__ekto_j0.id" as never),
+      );
+      assert.deepEqual(
+        ones.map((f) => [f.email, f.note?.title ?? null]),
+        [
+          ["ann@x", "Elixir"],
+          ["bob@x", "Kysely"],
+          ["cy@x", null],
+        ],
+      );
+      assert.equal(cy.id > bob.id, true);
+    });
+
+    test("join preloads of to-many associations nest and take the rows of the query's join", async () => {
+      // Users with their posts and each post's user from joins, and that
+      // user's posts from a query of their own.
+      const nested = await repo.all(
+        from(Fan, {
+          preload: { notes: autoJoin({ writer: autoJoin("notes") }) },
+        }).orderBy("q_users.id"),
+      );
+      const [first] = nested;
+      assert.equal(first?.notes.length, 2);
+      assert.equal(first?.notes[0]?.writer?.email, "ann@x");
+      // A record under each of its parents is a record of its own.
+      assert.notEqual(first?.notes[0]?.writer, first?.notes[1]?.writer);
+      assert.deepEqual(
+        first?.notes[0]?.writer?.notes.map((n) => n.title).sort(),
+        ["Ecto", "Elixir"],
+      );
+
+      // joined: the query's join decides which records are loaded and in
+      // which order.
+      const filtered = await repo.all(
+        from(Fan)
+          .$call(joinAssoc("notes", { as: "n" }))
+          .where("n.title", "like", "E%")
+          .orderBy("n.title", "desc")
+          .$call(preload({ notes: joined("n") })),
+      );
+      assert.deepEqual(
+        filtered.map((f) => [f.email, f.notes.map((n) => n.title)]),
+        [["ann@x", ["Elixir", "Ecto"]]],
+      );
+
+      // The records come in the order of their first rows, also when
+      // their rows are apart.
+      const apart = await repo.all(
+        from(Fan)
+          .$call(joinAssoc("notes", { as: "n" }))
+          .orderBy("n.title")
+          .$call(preload({ notes: joined("n") })),
+      );
+      assert.deepEqual(
+        apart.map((f) => [f.email, f.notes.map((n) => n.title)]),
+        [
+          ["ann@x", ["Ecto", "Elixir"]],
+          ["bob@x", ["Kysely"]],
+        ],
+      );
+      await insertPost("Zig", ann.id);
+      const interleaved = await repo.all(
+        from(Fan)
+          .$call(joinAssoc("notes", { as: "n" }))
+          .orderBy("n.title", "desc")
+          .$call(preload({ notes: joined("n") })),
+      );
+      assert.deepEqual(
+        interleaved.map((f) => [f.email, f.notes.map((n) => n.title)]),
+        [
+          ["ann@x", ["Zig", "Elixir", "Ecto"]],
+          ["bob@x", ["Kysely"]],
+        ],
+      );
+
+      // As in Ecto, a limit counts rows, not records: it cuts the posts
+      // of the last record short.
+      const limited = await repo.all(
+        from(Fan, { preload: { notes: autoJoin() } })
+          .orderBy("q_users.id")
+          .orderBy("__ekto_j0.id" as never)
+          .limit(1),
+      );
+      assert.deepEqual(
+        limited.map((f) => [f.email, f.notes.map((n) => n.title)]),
+        [["ann@x", ["Ecto"]]],
+      );
+    });
+
     test("join preloads reject what they cannot do", async () => {
       const posts = await repo.all(Note);
       await assert.rejects(
@@ -1095,10 +1251,25 @@ function suite(
         repo.all(query.union(from(Note))),
         /preloads writer with a join and uses a set operation/,
       );
-      // Associations of many records are not joined.
+      // The rows of a record are merged by primary key.
       assert.throws(
-        () => repo.toSql(from(Author, { preload: { posts: autoJoin() } })),
-        /only belongsTo associations are preloaded from a join/,
+        () => repo.toSql(from(Loose, { preload: { posts: autoJoin() } })),
+        /cannot preload posts of q_users with a join: q_users has no primary key to merge/,
+      );
+      assert.throws(
+        () =>
+          repo.toSql(
+            from(Loose, {
+              preload: {
+                post: autoJoin({ writer: autoJoin({ notes: autoJoin() }) }),
+              },
+            }),
+          ),
+        /cannot preload notes of q_users with a join: q_users has no primary key to merge/,
+      );
+      assert.throws(
+        () => repo.toSql(from(Fan, { preload: { loose: autoJoin() } })),
+        /cannot preload loose of q_users with a join: q_users has no primary key to merge/,
       );
       assert.throws(() => joined("" as string), /joined expects the alias/);
     });

@@ -7,7 +7,9 @@
  * the joins of `autoJoin` added and, for each join preload, the columns of
  * the related schema's fields selected from its alias under a prefix of
  * their own (`_e0_id`, `_e0_name`, …), as the rows of a driver are flat.
- * `hydrate` takes the records of the associations out of each row.
+ * `hydrate` builds the records from the rows. A join of a to-many
+ * association gives a row per related record, so the rows of one record
+ * are merged by primary key, as Ecto merges them.
  */
 
 import type {
@@ -21,7 +23,7 @@ import type {
 } from "kysely";
 import { assocJoin } from "./assoc-join.ts";
 import { association, type Reflection } from "./association.ts";
-import type { Preloads } from "./preloader.ts";
+import { keyOf, type Preloads } from "./preloader.ts";
 import type { AnySchema } from "./schema.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: any query
@@ -35,10 +37,13 @@ export interface JoinedAssociation {
   /** The prefix of the columns the query selects for it. */
   readonly prefix: string;
   /**
-   * The columns that are all null in a row without a related record (of a
-   * left join): the primary key, or every column of a schema without one.
+   * The fields that tell the related records apart, and that are all null
+   * in a row without one (of a left join): the primary key, or every field
+   * of a schema without one.
    */
-  readonly absent: readonly string[];
+  readonly key: readonly string[];
+  /** Whether the association is a list (hasMany, manyToMany). */
+  readonly many: boolean;
   readonly nested: readonly JoinedAssociation[];
 }
 
@@ -85,10 +90,22 @@ export function planJoins(
       if (join === undefined) continue;
       const reflection = association(owner, name);
       const { related } = reflection;
-      if (reflection.kind !== "belongsTo") {
+      const many =
+        reflection.kind === "hasMany" || reflection.kind === "manyToMany";
+      // The rows of a record are found by its primary key. A belongsTo
+      // association adds no rows, so it alone needs no key.
+      const keyless =
+        reflection.kind === "belongsTo"
+          ? undefined
+          : schema.primaryKey.length === 0
+            ? schema
+            : many && related.primaryKey.length === 0
+              ? related
+              : undefined;
+      if (keyless !== undefined) {
         throw new TypeError(
-          `cannot preload ${name} of ${owner.source} with a join: only belongsTo ` +
-            "associations are preloaded from a join; preload it with a query of its own",
+          `cannot preload ${name} of ${owner.source} with a join: ${keyless.source} has no primary key ` +
+            "to merge the rows of a record by; preload it with a query of its own",
         );
       }
       let alias: string;
@@ -114,10 +131,11 @@ export function planJoins(
       result.push({
         reflection,
         prefix,
-        absent:
+        key:
           related.primaryKey.length > 0
             ? related.primaryKey
             : related.persistedFields,
+        many,
         nested: plan(related, alias, nested),
       });
     }
@@ -178,30 +196,87 @@ function aliasesOf(node: SelectQueryNode): ReadonlySet<string> | undefined {
   return names;
 }
 
+/** A record built from the rows, with the related records found so far. */
+interface Node {
+  readonly record: Rec;
+  /** By the index of the association in the plan, then by key. */
+  readonly children: (Map<unknown, Node> | undefined)[];
+}
+
+/** The key of a record in a row: the values of its key columns. */
+function rowKey(row: Row, fields: readonly string[], prefix: string): unknown {
+  if (fields.length === 1) return keyOf(row[prefix + fields[0]]);
+  return fields.map((field) => String(keyOf(row[prefix + field]))).join("\0");
+}
+
 /**
- * Sets the associations a row has joined on its record: the related
- * record, loaded with `load` from its columns of the row, or null when the
- * row has none.
+ * The records of the rows of a query with join preloads, in the order of
+ * their first rows. The rows with the same primary key are one record
+ * (those of a schema without a primary key are a record each), whose
+ * associations hold the related records of all of its rows, each once: a
+ * list for hasMany and manyToMany, and for the others the record of the
+ * last row, or null. `root` loads a record of the query's schema from a
+ * row, and `load` one of a related schema from its columns of the row.
  */
 export function hydrate(
+  schema: AnySchema,
   joined: readonly JoinedAssociation[],
-  record: Rec,
+  rows: readonly Row[],
+  root: (row: Row) => object,
+  load: (schema: AnySchema, row: Row) => object,
+): object[] {
+  const key = schema.primaryKey;
+  const roots = new Map<unknown, Node>();
+  const records: object[] = [];
+  for (const row of rows) {
+    const id = key.length > 0 ? rowKey(row, key, "") : undefined;
+    let node = id === undefined ? undefined : roots.get(id);
+    if (node === undefined) {
+      node = { record: root(row) as Rec, children: [] };
+      records.push(node.record);
+      if (id !== undefined) roots.set(id, node);
+    }
+    place(joined, node, row, load);
+  }
+  return records;
+}
+
+/** Adds the related records of a row to a record. */
+function place(
+  joined: readonly JoinedAssociation[],
+  parent: Node,
   row: Row,
   load: (schema: AnySchema, row: Row) => object,
 ): void {
-  for (const { reflection, prefix, absent, nested } of joined) {
+  joined.forEach(({ reflection, prefix, key, many, nested }, index) => {
     const { name, related } = reflection;
-    if (absent.every((field) => row[prefix + field] === null)) {
-      record[name] = null;
-      continue;
+    const { record } = parent;
+    if (key.every((field) => row[prefix + field] === null)) {
+      if (!Object.hasOwn(record, name)) record[name] = many ? [] : null;
+      return;
     }
-    const columns: Rec = {};
-    for (const field of related.persistedFields) {
-      const column = prefix + field;
-      if (Object.hasOwn(row, column)) columns[field] = row[column];
+    let found = parent.children[index];
+    if (found === undefined) {
+      found = new Map();
+      parent.children[index] = found;
     }
-    const child = load(related, columns) as Rec;
-    hydrate(nested, child, row, load);
-    record[name] = child;
-  }
+    const id = rowKey(row, key, prefix);
+    let node = found.get(id);
+    if (node === undefined) {
+      const columns: Rec = {};
+      for (const field of related.persistedFields) {
+        const column = prefix + field;
+        if (Object.hasOwn(row, column)) columns[field] = row[column];
+      }
+      node = { record: load(related, columns) as Rec, children: [] };
+      found.set(id, node);
+      if (many) {
+        const list = record[name];
+        if (Array.isArray(list)) list.push(node.record);
+        else record[name] = [node.record];
+      }
+    }
+    if (!many) record[name] = node.record;
+    place(nested, node, row, load);
+  });
 }

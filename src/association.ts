@@ -753,6 +753,21 @@ export class JoinPreload {
  *
  * The query cannot use `groupBy`, `distinct` or a set operation, whose
  * result the selected columns of the join would change.
+ *
+ * A join of a `hasMany` or `manyToMany` association gives a row for each
+ * related record. The rows of a record are merged by its primary key, as
+ * in Ecto: each record is returned once, in the order of its first row,
+ * with its related records in the order of their rows; a `hasOne`
+ * association takes the record of the last row. The schema of the query,
+ * and the related schema of a `hasMany` or `manyToMany` association, must
+ * have a primary key for that.
+ *
+ * **`limit` and `offset` count rows, not records.** With a join preload of
+ * a `hasMany` or `manyToMany` association, `limit(10)` gives the first ten
+ * rows of the join: fewer than ten records, the last with only some of its
+ * related records. The query runs as written, as in Ecto. To page through
+ * records, preload the association with a query of its own, or limit in a
+ * subquery and join that.
  */
 export function joined<const A extends string>(alias: A): Joined<A, never>;
 export function joined<const A extends string, const P>(
@@ -783,7 +798,12 @@ export function joined(alias: unknown, nested?: unknown): unknown {
  * association, join it with `joinAssoc` and preload it with `joined`.
  *
  * `nested`, where it may be given and what the query cannot use are as
- * for `joined`.
+ * for `joined`. So is how the rows of a `hasMany` or `manyToMany`
+ * association are merged, and that **`limit` and `offset` count rows, not
+ * records**: with such a join, a limited query returns fewer records, the
+ * last with only some of its related records. Every to-many join also
+ * multiplies the rows of the query, so preload at most one of them with a
+ * join and the others with queries of their own.
  */
 export function autoJoin(): AutoJoin<never>;
 export function autoJoin<const P>(nested: P): AutoJoin<P>;

@@ -1738,9 +1738,7 @@ function bind<DB>(
       const { rows } = await executor.execute(compiled, schema?.source);
       return {
         rows: schema
-          ? rows.map((row) =>
-              withJoined(loadSelected(schema, row), row, joined),
-            )
+          ? records(schema, rows, joined, (row) => loadSelected(schema, row))
           : rows,
         sql: compiled.sql,
         preload,
@@ -1755,22 +1753,26 @@ function bind<DB>(
         };
     const { rows } = await executor.execute(compiled, first.source);
     return {
-      rows: rows.map((row) => withJoined(loadRow(first, row), row, joined)),
+      rows: records(first, rows, joined, (row) => loadRow(first, row)),
       sql: compiled.sql,
       preload,
     };
   }
 
-  /** Sets the associations a row has joined (join preloads) on its record. */
-  function withJoined(
-    record: object,
-    row: Values,
+  /**
+   * The records of the rows of a schema query. The rows of a query with
+   * join preloads are merged by primary key, so there can be fewer records
+   * than rows.
+   */
+  function records(
+    schema: AnySchema,
+    rows: readonly Values[],
     joined: readonly JoinedAssociation[] | undefined,
-  ): object {
-    if (joined !== undefined) {
-      hydrate(joined, record as Record<string, unknown>, row, loadSelected);
-    }
-    return record;
+    root: (row: Values) => object,
+  ): readonly object[] {
+    return joined === undefined
+      ? rows.map(root)
+      : hydrate(schema, joined, rows, root, loadSelected);
   }
 
   /**

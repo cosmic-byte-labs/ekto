@@ -699,7 +699,7 @@ loaded with the field's type.
 
 ### Join preloads
 
-A `belongsTo` association can also be loaded by the query itself, from a join, instead of with a
+An association can also be loaded by the query itself, from a join, instead of with a
 query of its own (Ecto's `preload: [author: a]` of a joined binding). `autoJoin()` has the Repo
 add the join, a left join on the association's keys and `where`:
 
@@ -735,6 +735,33 @@ The join of `autoJoin()` exists only where the records are loaded (`repo.all`, `
 as written. That is why it is always a left join, which leaves the rows of the query as they
 are, and why the query cannot refer to it: to filter by an association, join it yourself. A
 query with a join preload cannot use `groupBy`, `distinct` or a set operation.
+
+A join of a `hasMany` or `manyToMany` association gives a row for each related record. The Repo
+merges the rows of a record by its primary key, as Ecto does: `repo.all` returns each record
+once, in the order of its first row, with its related records in the order of their rows, and
+`repo.one` counts the records, not the rows. A `hasOne` association takes the record of the last
+row. So the schema of the query needs a primary key, and so does the related schema of a
+`hasMany` or `manyToMany` association; a `belongsTo` association needs neither.
+
+```ts
+const users = await repo.all(
+  from(User, {
+    preload: { posts: autoJoin({ comments: autoJoin() }) },
+  }),
+);
+users[0]?.posts[0]?.comments; // Comment[], all from one query
+```
+
+> [!WARNING]
+> `limit` and `offset` count **rows**, not records. With a join preload of a `hasMany` or
+> `manyToMany` association, `.limit(10)` gives the first ten rows of the join: fewer than ten
+> records, the last of them with only some of its related records. ekto runs the query as it
+> is written, as Ecto does. To page through records, preload the association with a query of
+> its own (`preload: ["posts"]`), or limit in a subquery and join that.
+
+Each to-many join also multiplies the rows: a user with 10 posts and 10 likes joined side by
+side is 100 rows. One to-many join per query is the rule of thumb; preload the others with
+queries of their own, which is the default for a reason.
 
 ### Keys
 
@@ -1000,7 +1027,7 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
 - `preload: [...]` in a query is `from(Post, { preload: [...] })` or
   `query.$call(preload([...]))`, and `Repo.preload` is `repo.preload`. Preloads run one query per
   association. A join preload, `preload: [author: a]` of a joined binding, is
-  `preload({ author: joined("a") })`, for `belongsTo` associations.
+  `preload({ author: joined("a") })`; `autoJoin()` adds the join itself.
 - Field options are an object: `field :name, :string, default: "x"` is
   `name: t.string({ default: "x" })`.
 - Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.

@@ -635,7 +635,7 @@ function ownerParam(
 }
 
 /** A Map key for a dumped value, so equal keys that are objects match. */
-function keyOf(value: unknown): unknown {
+export function keyOf(value: unknown): unknown {
   if (typeof value !== "object" || value === null) return value;
   if (value instanceof Date) return `date:${value.toISOString()}`;
   if (value instanceof Uint8Array) {
