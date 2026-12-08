@@ -12,6 +12,8 @@ error rolls back and is rethrown. Nested calls use savepoints.
 
 Use `tx` inside the function, not `repo`: `repo` runs its queries on another connection, outside the
 transaction. A Repo with one connection, as on SQLite, has no other and throws.
+That includes work the function starts and does not await, such as a timer or a listener, while
+the transaction is still open: start it after `transact` returns.
 
 ```ts
 const result = await repo.transact(async (tx) => {
@@ -112,6 +114,9 @@ const result = await repo.transact(
 Use it for transactions that write; a transaction that only reads is better left `deferred`, where
 it does not wait for writers or make them wait. `repo.transact(multi, { mode })` takes the mode as
 well.
+
+With the `node:sqlite` driver the wait for the write lock blocks the process, as every query on
+that driver does. Keep `busyTimeout` short there, or use the default driver.
 
 `transactionMode: "immediate"` in the Repo's configuration makes it the default, also for
 transactions started on `repo.kysely` and for migrations; `{ mode: "deferred" }` then opts one
