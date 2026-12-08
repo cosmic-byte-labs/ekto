@@ -185,16 +185,9 @@ keep the query builder and can always reach the Kysely instance underneath.
 own language. ekto's schemas are TypeScript, the types are inferred as you type, and queries are
 SQL-shaped, with no second query API to learn.
 
-### When ekto is not the right choice
-
-- You need a database other than PostgreSQL or SQLite.
-- You are on a Node version before 24.3.
-- You want nested writes, where saving a parent saves its children. ekto does not write
-  associations through the parent: you insert them yourself, usually in a `Multi`.
-
 ## Status
 
-ekto is at 1.0. It is released on
+ekto is at 1.0, for PostgreSQL and SQLite on Node 24.3 or later. It is released on
 [GitHub Releases](https://github.com/cosmic-byte-labs/ekto/releases), not on the npm registry:
 install it from the release tarball, as below. It is inspired by Ecto and not affiliated with it.
 

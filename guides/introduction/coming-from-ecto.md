@@ -26,5 +26,7 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   `name: t.string({ default: "x" })`.
 - Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.
 - `belongsTo` does not define the foreign key field.
+- There is no `cast_assoc` or `put_assoc`: a changeset writes its own record, and associated
+  records are inserted on their own, usually as steps of a `Multi`.
 - Field names are column names; there is no `:source` renaming and no schema prefixes yet.
 - The sandbox is tied to a test or an async context instead of a process.
