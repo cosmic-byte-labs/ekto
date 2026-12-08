@@ -559,6 +559,27 @@ const counts = await repo.all(
 ); // { status: string; count: string | number | bigint }[]
 ```
 
+`joinAssoc` joins an association of the query's schema on its keys (Ecto's
+`join: c in assoc(p, :comments)`), with the association's `where` in the join's `ON`. A
+`manyToMany` association joins its join table too:
+
+```ts
+// import { joinAssoc } from "ekto"
+const commented = await repo.all(
+  from(Post)
+    .$call(joinAssoc("comments", { as: "c" }))
+    .where("c.status", "=", "public")
+    .distinct(),
+);
+const orphans = from(Post)
+  .$call(joinAssoc("author", { type: "left", as: "a" }))
+  .where("a.id", "is", null);
+```
+
+The join is inner unless `type` is `"left"`, and the related table has its own name in the query
+unless `as` gives it an alias. It only joins: nothing is loaded into the records, and a record
+comes once per matching row.
+
 `kysely` is a Kysely instance without a database, for queries that do not start with a select,
 such as writes or `with`; their `execute()` throws, as they run only through a Repo. The Repo
 compiles every query with its own dialect and `plugins`, and runs it on its connection: in a
@@ -933,7 +954,8 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
 
 - Queries are Kysely builders, not `Ecto.Query`. `from p in Post` is `from(Post)`,
   `select_merge` is a `select` on it of the schema's fields, `Repo.to_sql` is `repo.toSql`, and
-  `Ecto.assoc` is `repo.assoc`, on the Repo because it converts the keys for its database.
+  `Ecto.assoc` is `repo.assoc`, on the Repo because it converts the keys for its database, and
+  `join: c in assoc(p, :comments)` is `joinAssoc("comments", { as: "c" })`.
 - `preload: [...]` in a query is `from(Post, { preload: [...] })` or
   `query.$call(preload([...]))`, and `Repo.preload` is `repo.preload`. Preloads run one query per
   association; there are no join preloads yet.

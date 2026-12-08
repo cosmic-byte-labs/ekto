@@ -107,12 +107,15 @@ export {
 } from "./multi.ts";
 export type { PreloadOptions } from "./preloader.ts";
 export {
+  type AssociationOfQuery,
   type AssocQuery,
   type CheckSelection,
   type DatabaseOfQuery,
   type From,
   type FromOptions,
   type FromQuery,
+  type JoinAssocOptions,
+  joinAssoc,
   type NotFields,
   preload,
   type Queries,
@@ -120,6 +123,7 @@ export {
   type SchemaOfQuery,
   type SchemaRecord,
   type SchemaRow,
+  type WithAssocJoin,
   type WithPreload,
 } from "./query.ts";
 export {

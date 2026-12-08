@@ -8,7 +8,12 @@ import {
   type SelectQueryBuilder,
 } from "kysely";
 import type { QueryEvent } from "./adapter.ts";
-import { belongsTo, hasMany, type PreloadQuery } from "./association.ts";
+import {
+  belongsTo,
+  hasMany,
+  manyToMany,
+  type PreloadQuery,
+} from "./association.ts";
 import { change } from "./changeset.ts";
 import {
   MultipleResultsError,
@@ -20,6 +25,7 @@ import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
 import {
   type FromQuery,
   isUnboundQuery,
+  joinAssoc,
   preload,
   queries,
   type SchemaRow,
@@ -69,6 +75,26 @@ class Entry extends schema("q_posts", {
 }) {
   static associations = {
     author: belongsTo(() => Author, { foreignKey: "user_id" }),
+  };
+}
+
+/** The users and posts with associations that have conditions. */
+class Fan extends schema("q_users", { id: t.id(), email: t.string() }) {
+  static associations = {
+    ecto: hasMany(() => Entry, {
+      foreignKey: "user_id",
+      where: { title: "Ecto" },
+    }),
+    read: hasMany(() => Entry, {
+      foreignKey: "user_id",
+      where: { views: { in: [1, 3] }, title: { not: null } },
+    }),
+    liked: manyToMany(() => Entry, {
+      joinThrough: "q_likes",
+      joinKeys: { user_id: "id", post_id: "id" },
+      where: { views: 0 },
+    }),
+    friend: belongsTo(() => Fan, { foreignKey: "id" }),
   };
 }
 
@@ -331,6 +357,8 @@ function spyPlugin(seen: QueryId[]): KyselyPlugin {
 }
 
 const DDL = (idType: string) => [
+  "DROP TABLE IF EXISTS q_likes",
+  "CREATE TABLE q_likes (user_id INTEGER NOT NULL, post_id INTEGER NOT NULL)",
   "DROP TABLE IF EXISTS q_posts",
   "DROP TABLE IF EXISTS q_users",
   `CREATE TABLE q_users (id ${idType}, email TEXT NOT NULL)`,
@@ -359,11 +387,13 @@ function suite(
       for (const statement of DDL(idType)) await repo.exec(ksql.raw(statement));
     });
     after(async () => {
+      await repo.exec(ksql.raw("DROP TABLE IF EXISTS q_likes"));
       await repo.exec(ksql.raw("DROP TABLE IF EXISTS q_posts"));
       await repo.exec(ksql.raw("DROP TABLE IF EXISTS q_users"));
       await repo.stop();
     });
     beforeEach(async () => {
+      await repo.exec(ksql.raw("DELETE FROM q_likes"));
       await repo.exec(kysely.deleteFrom("q_posts"));
       await repo.exec(kysely.deleteFrom("q_users"));
       ann = await repo.insertOrThrow(change(User.new(), { email: "ann@x" }));
@@ -611,6 +641,182 @@ function suite(
       await assert.rejects(
         repo.all(from(User, { preload: "posts" }).clearSelect().select("id")),
         /preloads associations, but its selection was cleared/,
+      );
+    });
+
+    test("joinAssoc joins an association on its keys", async () => {
+      // An inner join by default, under the table's name.
+      const authored = from(Entry)
+        .$call(joinAssoc("author"))
+        .where("q_users.email", "=", "bob@x");
+      assert.deepEqual(
+        (await repo.all(authored)).map((p) => p.title),
+        ["Kysely"],
+      );
+      assert.match(
+        repo.toSql(authored).sql,
+        /inner join "q_users" on "q_users"."id" = "q_posts"."user_id"/,
+      );
+
+      // Given the query, with an alias; each record comes once per row.
+      const cat = await repo.insertOrThrow(
+        change(User.new(), { email: "cat@x" }),
+      );
+      const inner = joinAssoc(from(Author), "posts", { as: "p" })
+        .where("p.views", ">", 0)
+        .orderBy("p.views");
+      assert.deepEqual(
+        (await repo.all(inner)).map((u) => u.email),
+        ["ann@x", "ann@x"],
+      );
+      assert.equal("posts" in ((await repo.all(inner))[0] ?? {}), false);
+
+      // A left join keeps the records without a match, with null columns.
+      const left = from(Author)
+        .$call(joinAssoc("posts", { type: "left", as: "p" }))
+        .where("p.id", "is", null);
+      assert.deepEqual(
+        (await repo.all(left)).map((u) => u.id),
+        [cat.id],
+      );
+      const titles = from(Author)
+        .$call(joinAssoc("posts", { type: "left", as: "p" }))
+        .clearSelect()
+        .select("p.title");
+      type _left = Expect<
+        Equal<Awaited<ReturnType<typeof run>>, { title: string | null }[]>
+      >;
+      const run = () => repo.all(titles) as Promise<{ title: string | null }[]>;
+      type _row = Expect<Equal<RowOf<typeof titles>, { title: string | null }>>;
+      assert.equal((await run()).length, 4);
+
+      // The join does not depend on the selection, and counts as written.
+      assert.equal(
+        await repo.aggregate(from(Author).$call(joinAssoc("posts")), "count"),
+        3,
+      );
+    });
+
+    test("joinAssoc puts the association's where into the join", async () => {
+      const ecto = from(Fan)
+        .$call(joinAssoc("ecto", { type: "left", as: "e" }))
+        .clearSelect()
+        .select(["q_users.email", "e.title"])
+        .orderBy("q_users.id");
+      assert.deepEqual(
+        (await repo.all(ecto)).map((row) => [row.email, row.title]),
+        [
+          ["ann@x", "Ecto"],
+          ["bob@x", null],
+        ],
+      );
+      const { sql: text, params } = repo.toSql(ecto);
+      assert.match(
+        text,
+        /left join "q_posts" as "e" on .* and "e"\."title" = /,
+      );
+      assert.deepEqual(params, ["Ecto"]);
+
+      const read = from(Fan)
+        .$call(joinAssoc("read", { as: "r" }))
+        .clearSelect()
+        .select("r.title")
+        .orderBy("r.title");
+      assert.deepEqual(
+        (await repo.all(read)).map((row) => row.title),
+        ["Ecto", "Elixir"],
+      );
+      assert.match(
+        repo.toSql(read).sql,
+        /"r"\."views" in \(.*\) and "r"\."title" is not null/,
+      );
+
+      // The values are cast as the field's: a string is not an integer.
+      const Wrong = class extends schema("q_users", { id: t.id() }) {
+        static associations = {
+          posts: hasMany(() => Entry, {
+            foreignKey: "user_id",
+            where: { views: "many" },
+          }),
+        };
+      };
+      assert.throws(
+        () => repo.toSql(joinAssoc(from(Wrong), "posts")),
+        /cannot be cast to type integer/,
+      );
+    });
+
+    test("joinAssoc joins a many-to-many association through its join table", async () => {
+      const posts = await repo.all(from(Entry).orderBy("q_posts.id"));
+      for (const post of posts) {
+        await repo.exec(
+          sql`INSERT INTO q_likes (user_id, post_id) VALUES (${bob.id}, ${post.id})`,
+        );
+      }
+      const liked = from(Fan)
+        .$call(joinAssoc("liked", { as: "l" }))
+        .clearSelect()
+        .select(["q_users.email", "l.title"]);
+      // Only the liked posts the association's where lets through.
+      assert.deepEqual(
+        (await repo.all(liked)).map((row) => [row.email, row.title]),
+        [["bob@x", "Kysely"]],
+      );
+      assert.match(
+        repo.toSql(liked).sql,
+        /inner join "q_likes" as "l__through" on "l__through"\."user_id" = "q_users"\."id" inner join "q_posts" as "l" on "l"\."id" = "l__through"\."post_id" and "l"\."views" = /,
+      );
+      // As in Ecto, a left join joins both tables left: a row of the join
+      // table whose record the where excludes gives a row without one.
+      const everyone = from(Fan)
+        .$call(joinAssoc("liked", { type: "left", as: "l" }))
+        .clearSelect()
+        .select(["q_users.email", "l.title"])
+        .orderBy("q_users.id")
+        .orderBy("l.title", (ob) => ob.asc().nullsFirst());
+      assert.deepEqual(
+        (await repo.all(everyone)).map((row) => [row.email, row.title]),
+        [
+          ["ann@x", null],
+          ["bob@x", null],
+          ["bob@x", null],
+          ["bob@x", "Kysely"],
+        ],
+      );
+    });
+
+    test("joinAssoc rejects what it cannot join", () => {
+      assert.throws(
+        // @ts-expect-error a query of plain rows has no associations
+        () => joinAssoc(from("q_posts").selectAll(), "author"),
+        /joinAssoc expects a from\(Schema\) query/,
+      );
+      assert.throws(
+        // @ts-expect-error not an association of the schema
+        () => from(Entry).$call(joinAssoc("nope")),
+        /nope/,
+      );
+      assert.throws(
+        () => from(Fan).$call(joinAssoc("friend")),
+        /give the join an alias with the as option/,
+      );
+      assert.equal(
+        repo
+          .toSql(from(Fan).$call(joinAssoc("friend", { as: "f" })))
+          .sql.includes(
+            'inner join "q_users" as "f" on "f"."id" = "q_users"."id"',
+          ),
+        true,
+      );
+      assert.throws(
+        // @ts-expect-error not a kind of join
+        () => from(Entry).$call(joinAssoc("author", { type: "full" })),
+        /type to be "inner" or "left"/,
+      );
+      assert.throws(
+        // @ts-expect-error not an option
+        () => from(Entry).$call(joinAssoc("author", { on: "x" })),
+        /unknown joinAssoc option on/,
       );
     });
 

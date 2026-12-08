@@ -36,9 +36,19 @@ import {
   type Selectable,
   type SelectionNode,
   type SelectQueryBuilder,
+  type SelectQueryBuilderWithInnerJoin,
+  type SelectQueryBuilderWithLeftJoin,
   type SelectQueryNode,
+  type TableExpression,
 } from "kysely";
-import type { PreloadedFields, PreloadSpec } from "./association.ts";
+import { assocJoin, type DumpParam, resolveParams } from "./assoc-join.ts";
+import {
+  type AssociationName,
+  association,
+  type PreloadedFields,
+  type PreloadSpec,
+  type RelatedSchema,
+} from "./association.ts";
 import { checkPreloadSpec } from "./preloader.ts";
 import { type AnySchema, type Infer, isSchema } from "./schema.ts";
 
@@ -458,6 +468,189 @@ function addPreload(query: unknown, spec: unknown): AnySelect {
   });
 }
 
+/** The options of `joinAssoc`. */
+export interface JoinAssocOptions<
+  T extends "inner" | "left" = "inner" | "left",
+  A extends string = string,
+> {
+  /** The kind of join. Defaults to `"inner"`. */
+  readonly type?: T;
+  /**
+   * The alias of the related table in the query. Defaults to the table's
+   * name; an association of a schema with itself needs one.
+   */
+  readonly as?: A;
+}
+
+/** The table expression of the join of `joinAssoc`. */
+type AssocTable<DB, R, A> = R extends AnySchema
+  ? [A] extends [never]
+    ? R["source"] & keyof DB & string
+    : `${R["source"] & keyof DB & string} as ${A & string}`
+  : never;
+
+/**
+ * The type of the `from(Schema)` query `Q` after `joinAssoc`: Kysely's
+ * type of the query with the related table joined, under its alias when
+ * one is given. A left join makes its columns nullable.
+ */
+export type WithAssocJoin<Q, N, T, A> =
+  // biome-ignore lint/suspicious/noExplicitAny: any table
+  Q extends SelectQueryBuilder<infer DB, any, infer O>
+    ? AssocTable<
+        DB,
+        RelatedSchema<SchemaOfQuery<Q>, N>,
+        A
+      > extends infer TE extends TableExpression<
+        DB,
+        TablesOfQuery<Q> & keyof DB
+      >
+      ? [T] extends ["inner"]
+        ? SelectQueryBuilderWithInnerJoin<
+            DB,
+            TablesOfQuery<Q> & keyof DB,
+            O,
+            TE
+          >
+        : SelectQueryBuilderWithLeftJoin<DB, TablesOfQuery<Q> & keyof DB, O, TE>
+      : never
+    : never;
+
+/**
+ * The names of the associations `joinAssoc` can join to the query `Q`:
+ * those of its schema, or any name when the query is untyped.
+ */
+export type AssociationOfQuery<Q> =
+  // biome-ignore lint/suspicious/noExplicitAny: any table
+  Q extends SelectQueryBuilder<any, any, infer O>
+    ? 0 extends 1 & O
+      ? string
+      : [SchemaOfQuery<Q>] extends [never]
+        ? never
+        : AssociationName<SchemaOfQuery<Q>>
+    : never;
+
+/**
+ * Joins an association of a `from(Schema)` query's schema (Ecto's
+ * `join: c in assoc(p, :comments)`): the related table, on the
+ * association's keys. Use it with Kysely's `$call`, or give it the query:
+ *
+ * ```ts
+ * const posts = from(Post)
+ *   .$call(joinAssoc("author", { as: "a" }))
+ *   .where("a.name", "=", "José");
+ * const commented = joinAssoc(from(Post), "comments").where("comments.approved", "=", true);
+ * ```
+ *
+ * The conditions of the association's `where` are part of the join's `ON`,
+ * so a left join keeps the records without a match. The join is inner
+ * unless `type` is `"left"`.
+ *
+ * A many-to-many association joins its join table too, under an alias of
+ * its own, with the same kind of join (as Ecto does). A left join thus
+ * gives a row without a related record for each row of the join table
+ * whose record the association's `where` excludes.
+ *
+ * It joins and nothing more: the records of the query have no association
+ * loaded. As with any join to many rows, each record comes once per
+ * matching row.
+ */
+export function joinAssoc<
+  Q extends AnySelect,
+  N extends AssociationOfQuery<Q>,
+  T extends "inner" | "left" = "inner",
+  const A extends string = never,
+>(
+  query: Q,
+  name: N,
+  options?: JoinAssocOptions<T, A>,
+): WithAssocJoin<Q, N, T, A>;
+export function joinAssoc<
+  Q extends AnySelect,
+  N extends AssociationOfQuery<Q>,
+  T extends "inner" | "left" = "inner",
+  const A extends string = never,
+>(
+  name: N,
+  options?: JoinAssocOptions<T, A>,
+): (query: Q) => WithAssocJoin<Q, N, T, A>;
+export function joinAssoc(...args: unknown[]): unknown {
+  if (typeof args[0] === "string") {
+    const [name, options] = args;
+    const checked = joinAssocOptions(options);
+    return (query: unknown) => addAssocJoin(query, name as string, checked);
+  }
+  const [query, name, options] = args;
+  if (typeof name !== "string") {
+    throw new TypeError(
+      `joinAssoc expects the name of an association, got: ${inspect(name)}`,
+    );
+  }
+  return addAssocJoin(query, name, joinAssocOptions(options));
+}
+
+function joinAssocOptions(options: unknown): JoinAssocOptions {
+  if (options === undefined) return {};
+  if (typeof options !== "object" || options === null) {
+    throw new TypeError(
+      `joinAssoc expects options as an object, got: ${inspect(options)}`,
+    );
+  }
+  for (const key of Object.keys(options)) {
+    if (key !== "type" && key !== "as") {
+      throw new TypeError(`unknown joinAssoc option ${key}`);
+    }
+  }
+  const { type, as } = options as { type?: unknown; as?: unknown };
+  if (type !== undefined && type !== "inner" && type !== "left") {
+    throw new TypeError(
+      `joinAssoc expects type to be "inner" or "left", got: ${inspect(type)}`,
+    );
+  }
+  if (as !== undefined && (typeof as !== "string" || as === "")) {
+    throw new TypeError(
+      `joinAssoc expects as to be an alias, got: ${inspect(as)}`,
+    );
+  }
+  return options;
+}
+
+function addAssocJoin(
+  query: unknown,
+  name: string,
+  options: JoinAssocOptions,
+): AnySelect {
+  const compiled =
+    typeof query === "object" &&
+    query !== null &&
+    typeof (query as { compile?: unknown }).compile === "function"
+      ? (query as AnySelect).compile()
+      : undefined;
+  const remembered = isUnboundQuery(compiled)
+    ? schemaQueries.get(compiled.queryId)
+    : undefined;
+  if (remembered === undefined) {
+    throw new TypeError(
+      `joinAssoc expects a from(Schema) query, got: ${inspect(query, { depth: 0 })}`,
+    );
+  }
+  const { schema } = remembered;
+  const reflection = association(schema, name);
+  const alias = options.as ?? reflection.related.source;
+  if (alias === schema.source) {
+    throw new TypeError(
+      `joinAssoc joins ${name} to its own table ${schema.source}: give the join an alias with the as option`,
+    );
+  }
+  return assocJoin(
+    query as AnySelect,
+    reflection,
+    schema.source,
+    alias,
+    options.type ?? "inner",
+  );
+}
+
 /**
  * The schema of a `from(Schema)` query, when its selection still begins
  * with the schema's columns (not after `clearSelect()`). As with Ecto's
@@ -533,16 +726,20 @@ function selectedAll(node: OperationNode): string {
 
 /**
  * Compiles a query of `queries()` with `db`, a Repo's Kysely instance, so
- * that its dialect and plugins apply.
+ * that its dialect and plugins apply. The values of association joins
+ * (`joinAssoc`) are cast and dumped with `dump`. `node` is compiled in
+ * place of the query's own node when given.
  */
 export function bindQuery(
   query: UnboundQuery,
   // biome-ignore lint/suspicious/noExplicitAny: any database
   db: Kysely<any>,
+  dump: DumpParam,
+  node: RootOperationNode = query.query,
 ): CompiledQuery {
   const executor = db.getExecutor();
   return executor.compileQuery(
-    executor.transformQuery(query.query, query.queryId),
+    executor.transformQuery(resolveParams(node, dump), query.queryId),
     query.queryId,
   );
 }

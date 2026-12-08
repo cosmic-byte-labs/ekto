@@ -1650,7 +1650,7 @@ function bind<DB>(
   }
 
   function bound(query: UnboundQuery): Compiled {
-    const compiled = bindQuery(query, executor.db);
+    const compiled = bindQuery(query, executor.db, preloadContext.param);
     const of = schemaOfQuery(query);
     if (of === undefined) return { compiled };
     return of.preload === undefined

@@ -70,6 +70,7 @@
     "src/multi.ts:Input",
     "src/multi.ts:TableOf",
     "src/query.ts:AnySelect",
+    "src/query.ts:AssocTable",
     "src/query.ts:TableOf",
     "src/query.ts:TablesOfQuery",
     "src/query.ts:Unmarked",
