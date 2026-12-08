@@ -235,16 +235,16 @@ install it from the release tarball, as below. It is inspired by Ecto and not af
 
 ekto runs on Node 24.3 or later, and needs `kysely` and the driver of your database. ekto itself
 comes from the tarball of a [GitHub release](https://github.com/cosmic-byte-labs/ekto/releases)
-(change `1.1.0` in the URL for another version).
+(change `1.1.1` in the URL for another version).
 
 ```bash
 # PostgreSQL
 npm install kysely pg \
-  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.1.0/ekto-1.1.0.tgz
+  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.1.1/ekto-1.1.1.tgz
 
 # SQLite
 npm install kysely sqlite3 \
-  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.1.0/ekto-1.1.0.tgz
+  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.1.1/ekto-1.1.1.tgz
 ```
 
 The docs use npm; pnpm, yarn and bun work the same way (`pnpm add`, `yarn add` or `bun add`, and
