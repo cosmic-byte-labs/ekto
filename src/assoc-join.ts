@@ -38,9 +38,6 @@ export class DeferredParam {
   }
 }
 
-/** Whether any query was built with a deferred parameter. */
-let deferred = false;
-
 /** Casts and dumps a value compared with a schema's field in a query. */
 export type DumpParam = (
   schema: AnySchema,
@@ -64,15 +61,12 @@ class Resolver extends OperationNodeTransformer {
   }
 }
 
-/**
- * The query node with its deferred parameters cast and dumped. The node is
- * returned as it is until a query with a deferred parameter has been built.
- */
+/** The query node with its deferred parameters cast and dumped. */
 export function resolveParams<N extends OperationNode>(
   node: N,
   dump: DumpParam,
 ): N {
-  return deferred ? new Resolver(dump).transformNode(node) : node;
+  return new Resolver(dump).transformNode(node);
 }
 
 /**
@@ -108,10 +102,8 @@ export function assocJoin(
     let result = builder.onRef(`${alias}.${relatedKey}`, "=", key);
     for (const { field, op, value } of reflection.where) {
       const column = sql.ref(`${alias}.${field}`);
-      const param = (item: unknown) => {
-        deferred = true;
-        return sql.val(new DeferredParam(related, field, item));
-      };
+      const param = (item: unknown) =>
+        sql.val(new DeferredParam(related, field, item));
       if (op === "=") {
         result = result.on(column, "=", param(value));
       } else if (op === "in") {
