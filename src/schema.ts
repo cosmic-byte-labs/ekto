@@ -282,6 +282,34 @@ function elementType<T, P extends PrimitiveType>(
 export type AnyField = Field<any, PrimitiveType, FieldFlags>;
 export type Fields = Readonly<Record<string, AnyField>>;
 
+/** The options of `t.timestamps()` (Ecto's `timestamps/1`). */
+export interface TimestampsOptions {
+  readonly type?: "utcDatetime" | "utcDatetimeMsec";
+  /** The name of the insert time, or `false` for none. */
+  readonly insertedAt?: string | false;
+  /** The name of the update time, or `false` for none. */
+  readonly updatedAt?: string | false;
+  /** Gives the time, in place of the clock. */
+  readonly autogenerate?: () => Date;
+}
+
+type TimestampName<N, D extends string> = N extends false
+  ? never
+  : N extends string
+    ? N
+    : D;
+
+/** The fields `t.timestamps(options)` gives. */
+export type Timestamps<O extends TimestampsOptions> = {
+  readonly [K in
+    | TimestampName<O["insertedAt"], "inserted_at">
+    | TimestampName<O["updatedAt"], "updated_at">]: Field<
+    Date,
+    O["type"] extends "utcDatetimeMsec" ? "utcDatetimeMsec" : "utcDatetime",
+    SetFlag<DefaultFlags, "autogenerate", true>
+  >;
+};
+
 function truncatedNow(): Date {
   return new Date(Math.floor(Date.now() / 1000) * 1000);
 }
@@ -344,23 +372,30 @@ export const t = {
    * `inserted_at` and `updated_at`, set on insert and `updated_at` again on
    * every update (Ecto's `timestamps/1`). The default type is `utcDatetime`
    * (whole seconds); pass `{ type: "utcDatetimeMsec" }` for milliseconds.
+   * `insertedAt` and `updatedAt` rename a field, or leave it out with
+   * `false`; `autogenerate` gives the time in place of the clock.
    */
-  timestamps: (options: { type?: "utcDatetime" | "utcDatetimeMsec" } = {}) => {
+  timestamps: <const O extends TimestampsOptions = Record<never, never>>(
+    options: O = {} as O,
+  ): Timestamps<O> => {
+    const { insertedAt = "inserted_at", updatedAt = "updated_at" } = options;
+    if (insertedAt === updatedAt)
+      throw new TypeError(
+        `timestamps cannot give inserted_at and updated_at the same name ${insertedAt}`,
+      );
     const msec = options.type === "utcDatetimeMsec";
-    const type: Type<Date, "utcDatetime" | "utcDatetimeMsec"> = msec
-      ? types.utcDatetimeMsec
-      : types.utcDatetime;
-    const now = msec ? () => new Date() : truncatedNow;
-    type Flags = SetFlag<DefaultFlags, "autogenerate", true>;
-    return {
-      inserted_at: new Field<Date, typeof type.type, Flags>(type, {
-        autogenerate: now,
-      }),
-      updated_at: new Field<Date, typeof type.type, Flags>(type, {
+    const type = msec ? types.utcDatetimeMsec : types.utcDatetime;
+    const now =
+      options.autogenerate ?? (msec ? () => new Date() : truncatedNow);
+    const fields: Record<string, AnyField> = {};
+    if (insertedAt !== false)
+      fields[insertedAt] = new Field(type, { autogenerate: now });
+    if (updatedAt !== false)
+      fields[updatedAt] = new Field(type, {
         autogenerate: now,
         autoupdate: now,
-      }),
-    };
+      });
+    return fields as Timestamps<O>;
   },
 } as const;
 

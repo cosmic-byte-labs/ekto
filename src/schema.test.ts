@@ -196,6 +196,35 @@ describe("field options", () => {
     ];
     assert.deepEqual(S.new().d, []);
   });
+
+  test("timestamps take names, false and a clock, as Ecto's", () => {
+    const at = new Date("2026-01-02T03:04:05.678Z");
+    const S = schema("stamped", {
+      id: t.id(),
+      ...t.timestamps({
+        type: "utcDatetimeMsec",
+        insertedAt: "created_at",
+        updatedAt: false,
+        autogenerate: () => at,
+      }),
+    });
+    type R = Infer<typeof S>;
+    type _ = [
+      Expect<Equal<R["created_at"], Date>>,
+      Expect<Equal<"inserted_at" | "updated_at" extends keyof R ? 1 : 0, 0>>,
+    ];
+    assert.deepEqual(S.autogenerateFields, ["created_at"]);
+    assert.deepEqual(S.autoupdateFields, []);
+    assert.equal(S.fields.created_at.type.type, "utcDatetimeMsec");
+    assert.equal(
+      (S.fields.created_at.options.autogenerate as () => Date)(),
+      at,
+    );
+    assert.throws(
+      () => t.timestamps({ insertedAt: "at", updatedAt: "at" }),
+      /same name at/,
+    );
+  });
 });
 
 describe("schema validation", () => {
