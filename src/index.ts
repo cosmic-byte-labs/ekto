@@ -106,14 +106,18 @@ export type { PreloadOptions } from "./preloader.ts";
 export {
   type AssocQuery,
   type CheckSelection,
+  type DatabaseOfQuery,
   type From,
   type FromOptions,
   type FromQuery,
   type NotFields,
+  preload,
   type Queries,
   queries,
+  type SchemaOfQuery,
   type SchemaRecord,
   type SchemaRow,
+  type WithPreload,
 } from "./query.ts";
 export {
   type Aggregate,

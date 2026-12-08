@@ -611,13 +611,21 @@ const users = await repo.all(
 ## Preloads
 
 Associations are loaded explicitly, one query per association: in a query, with
-`from(Schema, { preload })`, or into records already loaded, with `repo.preload`:
+`from(Schema, { preload })` or `preload(spec)`, or into records already loaded, with
+`repo.preload`:
 
 ```ts
 const published = await repo.all(
   from(Post, { preload: "author" }).where("status", "=", "published"),
 );
 published[0]?.author; // User | null
+
+// added to a query built elsewhere (import { preload } from "ekto")
+const drafts = from(Post).where("status", "=", "draft");
+const withComments = await repo.all(
+  drafts.$call(preload({ comments: "author" })),
+);
+withComments[0]?.comments[0]?.author; // User | null
 
 const user = await repo.getOrThrow(User, 1);
 const withPosts = await repo.preload(user, "posts");
@@ -635,7 +643,9 @@ const users = await repo.preload(await repo.all(User), {
 A preload spec is an association name, an array of specs, or an object whose values are `true`,
 a nested spec, a function refining the query, or `[refine, nested]`. A query's preloads run when
 `repo.all`, `one` or `oneOrThrow` loads its records, after the query and in its transaction, and
-are kept as the query is refined. `repo.preload` keeps associations already loaded unless
+are kept as the query is refined. `preload(spec)` adds to the preloads of a `from(Schema)` or
+`repo.assoc` query, in `query.$call(preload(spec))` or as `preload(query, spec)`: it returns a
+new query, and its spec is merged with those the query already has. `repo.preload` keeps associations already loaded unless
 `{ force: true }` is passed. The queries of sibling associations run concurrently outside a
 transaction; `{ inParallel: false }` runs them one after another, on one connection at a time.
 `repo.assoc(user, "posts")` returns the query of
@@ -904,8 +914,9 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
 - Queries are Kysely builders, not `Ecto.Query`. `from p in Post` is `from(Post)`,
   `select_merge` is a `select` on it of the schema's fields, `Repo.to_sql` is `repo.toSql`, and
   `Ecto.assoc` is `repo.assoc`, on the Repo because it converts the keys for its database.
-- `preload: [...]` in a query is `from(Post, { preload: [...] })`, and `Repo.preload` is
-  `repo.preload`. Preloads run one query per association; there are no join preloads yet.
+- `preload: [...]` in a query is `from(Post, { preload: [...] })` or
+  `query.$call(preload([...]))`, and `Repo.preload` is `repo.preload`. Preloads run one query per
+  association; there are no join preloads yet.
 - Field options are an object: `field :name, :string, default: "x"` is
   `name: t.string({ default: "x" })`.
 - Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.

@@ -8,7 +8,7 @@ import {
   type SelectQueryBuilder,
 } from "kysely";
 import type { QueryEvent } from "./adapter.ts";
-import { hasMany } from "./association.ts";
+import { belongsTo, hasMany, type PreloadQuery } from "./association.ts";
 import { change } from "./changeset.ts";
 import {
   MultipleResultsError,
@@ -20,6 +20,7 @@ import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
 import {
   type FromQuery,
   isUnboundQuery,
+  preload,
   queries,
   type SchemaRow,
   schemaOfQuery,
@@ -52,6 +53,24 @@ const Post = schema("q_posts", {
   draft: t.boolean({ virtual: true }),
   score: t.integer({ virtual: true }),
 });
+
+/** The users and posts again, with associations both ways. */
+class Author extends schema("q_users", { id: t.id(), email: t.string() }) {
+  static associations = {
+    posts: hasMany(() => Entry, { foreignKey: "user_id" }),
+  };
+}
+
+class Entry extends schema("q_posts", {
+  id: t.id(),
+  title: t.string(),
+  user_id: t.integer(),
+  views: t.integer({ default: 0 }),
+}) {
+  static associations = {
+    author: belongsTo(() => Author, { foreignKey: "user_id" }),
+  };
+}
 
 const Other = schema("q_others", { id: t.id() });
 
@@ -235,6 +254,10 @@ describe("queries", () => {
           views: number;
         }
       >
+    >;
+    const preloading = from(User, { preload: "posts" });
+    type _preloading = Expect<
+      Equal<RowOf<typeof preloading>, { id: number; email: string }>
     >;
     const joined = from(Post).innerJoin("q_users", "q_users.id", "user_id");
     type _joined = Expect<Equal<ResultOf<typeof joined>, Infer<typeof Post>>>;
@@ -469,6 +492,106 @@ function suite(
         false,
         "from(User) is unchanged",
       );
+    });
+
+    test("preload() adds preloads to a query, in a pipeline or given the query", async () => {
+      const base = from(Author).orderBy("q_users.id");
+      const piped = base.$call(preload("posts"));
+      events.length = 0;
+      const users = await repo.all(piped);
+      assert.equal(events.length, 2, "one query for users, one for posts");
+      assert.deepEqual(
+        users.map((u) => u.posts.map((p) => p.title).sort()),
+        [["Ecto", "Elixir"], ["Kysely"]],
+      );
+      type _piped = Expect<
+        Equal<(typeof users)[number]["posts"], Infer<typeof Entry>[]>
+      >;
+
+      const given = preload(base.where("email", "=", "bob@x"), {
+        posts: (q) => q.orderBy("views", "desc"),
+      });
+      const bob = await repo.oneOrThrow(given);
+      assert.deepEqual(
+        bob.posts.map((p) => p.title),
+        ["Kysely"],
+      );
+
+      // The query it was given, and its other forks, do not preload.
+      const [plain] = await repo.all(base);
+      assert.equal("posts" in (plain ?? {}), false);
+      const [fork] = await repo.all(base.where("email", "=", "ann@x"));
+      assert.equal("posts" in (fork ?? {}), false);
+
+      // The preload is kept as the query is refined further.
+      const refined = await repo.all(piped.where("email", "=", "ann@x"));
+      assert.equal(refined[0]?.posts.length, 2);
+    });
+
+    test("preload() merges the specs of several calls", async () => {
+      const query = from(Author, { preload: "posts" })
+        .$call(preload({ posts: "author" }))
+        .$call(preload({ posts: { author: "posts" } }))
+        .orderBy("q_users.id");
+      events.length = 0;
+      const [ann] = await repo.all(query);
+      assert.equal(events.length, 4, "each level is loaded once");
+      assert.equal(ann?.posts[0]?.author?.posts.length, 2);
+      const email: string | undefined = ann?.posts[0]?.author?.email;
+      assert.equal(email, "ann@x");
+
+      const entries = await repo.all(
+        preload(repo.assoc(ann as Infer<typeof Author>, "posts"), "author"),
+      );
+      assert.deepEqual(
+        entries.map((entry) => entry.author?.email),
+        ["ann@x", "ann@x"],
+        "a Repo.assoc query preloads too",
+      );
+
+      const order = (q: PreloadQuery<DB, typeof Entry>) => q.orderBy("id");
+      assert.throws(
+        () =>
+          from(Author, { preload: { posts: order } }).$call(
+            preload({ posts: (q) => q.orderBy("views") }),
+          ),
+        /cannot preload posts as it has been supplied more than once with different queries/,
+      );
+    });
+
+    test("preload() rejects what cannot preload", async () => {
+      assert.throws(
+        () => preload(from("q_users").selectAll() as never, "posts" as never),
+        /preload expects a from\(Schema\) query/,
+      );
+      assert.throws(
+        () => preload(kysely.selectFrom("q_users") as never, "posts" as never),
+        /preload expects a from\(Schema\) query/,
+      );
+      assert.throws(
+        () => preload(null as never, "posts" as never),
+        /preload expects a from\(Schema\) query, got: null/,
+      );
+      assert.throws(
+        () =>
+          preload(
+            from(Author).clearSelect().select("id") as never,
+            "posts" as never,
+          ),
+        /preload expects a from\(Schema\) query/,
+      );
+      assert.throws(() => preload(1 as never), /invalid preload 1/);
+      assert.throws(
+        () => from(Author).$call(preload({ posts: 1 as never })),
+        /invalid preload/,
+      );
+      await assert.rejects(
+        // @ts-expect-error: Author has no association nope
+        repo.all(from(Author).$call(preload("nope"))),
+        /does not have association "nope"/,
+      );
+      // @ts-expect-error: not an association of the posts
+      preload(from(Author), { posts: "nope" });
     });
 
     test("from(Schema, { preload }) rejects what cannot preload", async () => {

@@ -15,10 +15,13 @@
  * Repo's dialect and plugins, in its transaction or test sandbox.
  */
 
+import { inspect } from "node:util";
 import {
   type AliasNode,
   type ColumnNode,
   type CompiledQuery,
+  createQueryId,
+  createSelectQueryBuilder,
   type DatabaseIntrospector,
   type Dialect,
   type IdentifierNode,
@@ -127,7 +130,7 @@ export type SchemaRecord<S extends AnySchema, P> = Infer<S> &
 
 /** `R` without the `SchemaRow` mark. */
 export type Unmarked<R> =
-  R extends SchemaRow<AnySchema>
+  R extends SchemaRow<AnySchema, unknown>
     ? { [K in keyof R as K extends typeof schemaBrand ? never : K]: R[K] }
     : R;
 
@@ -344,6 +347,115 @@ export function schemaQuery(
     preload,
   });
   return builder;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: a query of any table
+type AnySelect = SelectQueryBuilder<any, any, any>;
+
+/** The schema of a `from(Schema)` query type, or never for another query. */
+export type SchemaOfQuery<Q> =
+  // biome-ignore lint/suspicious/noExplicitAny: any table
+  Q extends SelectQueryBuilder<any, any, infer O>
+    ? [O] extends [SchemaRow<infer S extends AnySchema, unknown>]
+      ? S
+      : never
+    : never;
+
+/** The tables a query type can refer to. */
+type TablesOfQuery<Q> =
+  // biome-ignore lint/suspicious/noExplicitAny: any database
+  Q extends SelectQueryBuilder<any, infer TB, any> ? TB : never;
+
+/** The database type of a query type. */
+export type DatabaseOfQuery<Q> =
+  // biome-ignore lint/suspicious/noExplicitAny: any table
+  Q extends SelectQueryBuilder<infer DB, any, any> ? DB : never;
+
+/**
+ * The type of the `from(Schema)` query `Q` after `preload(spec)`: its
+ * records have the associations of `P` loaded too, beside those of its
+ * earlier preloads.
+ */
+export type WithPreload<Q, P> =
+  // biome-ignore lint/suspicious/noExplicitAny: any table
+  Q extends SelectQueryBuilder<infer DB, any, infer O>
+    ? [O] extends [SchemaRow<infer S extends AnySchema, infer P0>]
+      ? SelectQueryBuilder<
+          DB,
+          TablesOfQuery<Q> & keyof DB,
+          Unmarked<O> &
+            SchemaRow<S, [P0] extends [never] ? P : readonly [P0, P]>
+        >
+      : never
+    : never;
+
+/**
+ * Adds associations to preload to a `from(Schema)` query (Ecto's `preload`
+ * in a query pipeline), as `from(Schema, { preload })` gives them at its
+ * start. Use it with Kysely's `$call`, or give it the query:
+ *
+ * ```ts
+ * const posts = from(Post).where("status", "=", "published");
+ * const withAuthors = posts.$call(preload("author"));
+ * const withComments = preload(withAuthors, { comments: "author" });
+ * ```
+ *
+ * It returns a new query and leaves the given one as it was. The specs of
+ * several calls are merged as the entries of one spec are: an association
+ * given twice is preloaded once, with the nested preloads of both, and
+ * giving it two different query refinements throws.
+ *
+ * The query must be one of a schema's records: `from(Schema)`, or
+ * `Repo.assoc`, refined or not, with its selection kept.
+ */
+export function preload<
+  Q extends AnySelect,
+  const P extends PreloadSpec<SchemaOfQuery<Q>, DatabaseOfQuery<Q>>,
+>(query: Q, spec: P): WithPreload<Q, P>;
+export function preload<
+  Q extends AnySelect,
+  const P extends PreloadSpec<SchemaOfQuery<Q>, DatabaseOfQuery<Q>>,
+>(spec: P): (query: Q) => WithPreload<Q, P>;
+export function preload(...args: [unknown, unknown] | [unknown]): unknown {
+  if (args.length === 1) {
+    const [spec] = args;
+    checkPreloadSpec(spec);
+    return (query: unknown) => addPreload(query, spec);
+  }
+  return addPreload(args[0], args[1]);
+}
+
+function addPreload(query: unknown, spec: unknown): AnySelect {
+  const compiled =
+    typeof query === "object" &&
+    query !== null &&
+    typeof (query as { compile?: unknown }).compile === "function"
+      ? (query as AnySelect).compile()
+      : undefined;
+  // A query whose selection was cleared is no longer one of the schema, and
+  // one that selects columns that are not fields throws here.
+  const remembered =
+    isUnboundQuery(compiled) && schemaOfQuery(compiled) !== undefined
+      ? schemaQueries.get(compiled.queryId)
+      : undefined;
+  if (!isUnboundQuery(compiled) || remembered === undefined) {
+    throw new TypeError(
+      `preload expects a from(Schema) query, got: ${inspect(query, { depth: 0 })}`,
+    );
+  }
+  const merged =
+    remembered.preload === undefined ? spec : [remembered.preload, spec];
+  checkPreloadSpec(merged);
+  // Queries forked from one `from(Schema)` share its query id, so the
+  // preload goes to a query with an id of its own: the given query and its
+  // other forks keep theirs.
+  const queryId = createQueryId();
+  schemaQueries.set(queryId, { ...remembered, preload: merged });
+  return createSelectQueryBuilder({
+    queryId,
+    queryNode: compiled.query as SelectQueryNode,
+    executor: unboundDb.getExecutor(),
+  });
 }
 
 /**
