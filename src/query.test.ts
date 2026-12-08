@@ -626,6 +626,41 @@ function suite(
       );
     });
 
+    test("preload() types an association named twice as one merged type", async () => {
+      // Arrays that were intersected, not merged, typed the parameter of a
+      // map or filter callback by the first spec alone.
+      const chained = await repo.all(
+        from(Fan)
+          .$call(preload("notes"))
+          .$call(preload({ notes: "writer" }))
+          .$call(preload({ notes: "author" })),
+      );
+      const listed = await repo.all(
+        from(Fan, { preload: ["notes", { notes: "writer" }] }).$call(
+          preload({ notes: "author" }),
+        ),
+      );
+      const again = await repo.preload(
+        await repo.preload(await repo.all(from(Fan, { preload: "notes" })), {
+          notes: "writer",
+        }),
+        { notes: "author" },
+      );
+      type _listed = Expect<Equal<typeof listed, typeof chained>>;
+      for (const fans of [chained, listed, again]) {
+        const notes = fans.flatMap((fan) => fan.notes);
+        assert.ok(notes.length > 0);
+        assert.deepEqual(
+          notes.map((note) => [note.writer?.id, note.author?.id]),
+          notes.map((note) => [note.user_id, note.user_id]),
+        );
+        assert.equal(
+          notes.filter((note) => note.writer?.id !== note.author?.id).length,
+          0,
+        );
+      }
+    });
+
     test("preload() rejects what cannot preload", async () => {
       assert.throws(
         () => preload(from("q_users").selectAll() as never, "posts" as never),

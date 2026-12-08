@@ -1221,14 +1221,66 @@ type LoadedAssociation<S, N, P> = AssociationsOf<S>[N &
     : Preloaded<RelatedSchema<S, N>, P>[]
   : never;
 
+/**
+ * The association properties the specs of a list add: those of each,
+ * merged as the preloads are, so an association given twice has what is
+ * nested in both (`["posts", { posts: "comments" }]` is posts with their
+ * comments), and not the intersection of two arrays, whose methods would
+ * know the first only. A list that is no tuple has the properties of every
+ * spec it may hold.
+ */
+type ListFields<S, L> = L extends readonly []
+  ? Empty
+  : L extends readonly [infer H, ...infer T]
+    ? T extends readonly []
+      ? PreloadedFields<S, H>
+      : MergeFields<PreloadedFields<S, H>, ListFields<S, T>>
+    : L extends readonly (infer E)[]
+      ? UnionToIntersection<E extends unknown ? PreloadedFields<S, E> : never>
+      : never;
+
+/** `R` with the association properties `F`, merging those it already has. */
+export type MergeFields<R, F> = [keyof R & keyof F] extends [never]
+  ? R & F
+  : Omit<R, keyof F> & {
+      [K in keyof F]: K extends keyof R ? MergeLoaded<R[K], F[K]> : F[K];
+    };
+
+/**
+ * The value of a property that a record has as `A` and a preload gives as
+ * `B`: the same for a field, and for an association the records of both,
+ * merged.
+ */
+export type MergeLoaded<A, B> = [B] extends [A]
+  ? B
+  : [A] extends [B]
+    ? A
+    : A extends readonly (infer X)[]
+      ? B extends readonly (infer Y)[]
+        ? MergeRecord<X, Y>[]
+        : B
+      : MergeRecord<NonNullable<A>, NonNullable<B>> | Extract<B, null>;
+
+/** A record that has the properties of both `X` and `Y`. */
+export type MergeRecord<X, Y> = [Y] extends [X]
+  ? Y
+  : [X] extends [Y]
+    ? X
+    : Omit<X, keyof Y> &
+        Omit<Y, keyof X> & {
+          [K in keyof X as K extends keyof Y ? K : never]: MergeLoaded<
+            X[K],
+            Y[K & keyof Y]
+          >;
+        };
+
 /** The association properties a preload spec adds to records of `S`. */
 export type PreloadedFields<S, P> = [P] extends [never]
   ? Empty
   : [P] extends [string]
     ? { [N in P & AssociationName<S>]: LoadedAssociation<S, N, never> }
-    : [P] extends [readonly (infer E)[]]
-      ? UnionToIntersection<E extends unknown ? PreloadedFields<S, E> : never> &
-          Empty
+    : [P] extends [readonly unknown[]]
+      ? ListFields<S, P> & Empty
       : undefined extends P[keyof P & AssociationName<S>]
         ? AlwaysLoaded<S, P> & MaybeLoaded<S, P>
         : {

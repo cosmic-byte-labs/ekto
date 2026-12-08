@@ -42,6 +42,7 @@ import {
 } from "./adapter.ts";
 import type {
   AssociationName,
+  MergeFields,
   PreloadedFields,
   PreloadSpec,
   RelatedSchema,
@@ -705,41 +706,6 @@ type WithPreloads<R, P, O = PreloadOptions> = R extends object
         PreloadedFields<SchemaOf<R>, P>
     : MergeFields<R, PreloadedFields<SchemaOf<R>, P>>
   : R;
-
-/** `R` with the association properties `F`, merging those it already has. */
-type MergeFields<R, F> = [keyof R & keyof F] extends [never]
-  ? R & F
-  : Omit<R, keyof F> & {
-      [K in keyof F]: K extends keyof R ? MergeLoaded<R[K], F[K]> : F[K];
-    };
-
-/**
- * The value of a property that a record has as `A` and a preload gives as
- * `B`: the same for a field, and for an association the records of both,
- * merged.
- */
-type MergeLoaded<A, B> = [B] extends [A]
-  ? B
-  : [A] extends [B]
-    ? A
-    : A extends readonly (infer X)[]
-      ? B extends readonly (infer Y)[]
-        ? MergeRecord<X, Y>[]
-        : B
-      : MergeRecord<NonNullable<A>, NonNullable<B>> | Extract<B, null>;
-
-/** A record that has the properties of both `X` and `Y`. */
-type MergeRecord<X, Y> = [Y] extends [X]
-  ? Y
-  : [X] extends [Y]
-    ? X
-    : Omit<X, keyof Y> &
-        Omit<Y, keyof X> & {
-          [K in keyof X as K extends keyof Y ? K : never]: MergeLoaded<
-            X[K],
-            Y[K & keyof Y]
-          >;
-        };
 
 type Entries = readonly (readonly [string, unknown])[];
 type Values = Readonly<Record<string, unknown>>;
