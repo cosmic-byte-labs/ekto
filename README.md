@@ -43,18 +43,28 @@ const posts = await repo.all(repo.assoc(user, "posts")); // a query
 user.name.toUpperCase(); // not a query, ever
 ```
 
-Associations work the same way. You say which ones you want, and they are loaded for all the
-records together, one query each:
+Associations work the same way. You say which ones you want:
 
 ```ts
 const users = await repo.all(
   from(User, { preload: { posts: "comments" } }),
 );
-// three queries, whether there are five users or five thousand
+users[0]?.posts[0]?.comments; // loaded, and typed
 ```
 
-A record that was not asked for its posts has no `posts` property, and TypeScript knows it. The
-N+1 problem does not need a linter here; it has nowhere to come from.
+ekto loads them one level at a time, for all the records together. That is three statements
+here, and it stays three whether there are five users or five thousand:
+
+```sql
+SELECT … FROM users;
+SELECT … FROM posts    WHERE author_id IN (1, 2, 3, …);
+SELECT … FROM comments WHERE post_id   IN (10, 11, 12, …);
+```
+
+Compare the loop that lazy loading invites, where each `user.posts` and each `post.comments`
+is a query of its own: a hundred users with ten posts each is 1,101 queries, and nothing in
+the code looks wrong. This is the N+1 problem. In ekto it has nowhere to come from: a record
+that was not asked for its posts has no `posts` property, and TypeScript knows it.
 
 ### Bad input is a value, not an exception
 
