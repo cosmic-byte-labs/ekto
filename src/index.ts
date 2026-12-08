@@ -197,6 +197,8 @@ export {
   type SchemaClass,
   type SchemaOf,
   schema,
+  type Timestamps,
+  type TimestampsOptions,
   t,
   type ValueOfField,
 } from "./schema.ts";

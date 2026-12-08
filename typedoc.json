@@ -99,6 +99,7 @@
     "src/schema.ts:LoadedValue",
     "src/schema.ts:NewValue",
     "src/schema.ts:SetFlag",
+    "src/schema.ts:TimestampName",
     "src/schema.ts:Simplify",
     "src/schema.ts:WithMeta",
     "src/sql.ts:Identifier",
