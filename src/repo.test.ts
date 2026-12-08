@@ -621,6 +621,27 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       await assert.rejects(Repo.one(User), MultipleResultsError);
     });
 
+    test("dumps the values a from(Schema) query compares with its fields", async () => {
+      const user = await insertUser();
+      const second = (ms: number) => new Date(user.inserted_at.getTime() + ms);
+      // node-postgres would send a Date in local time.
+      const zone = process.env.TZ;
+      process.env.TZ = "Europe/Zagreb";
+      try {
+        const since = (date: Date) =>
+          Repo.all(from(User).where("inserted_at", ">=", date));
+        assert.equal((await since(second(0))).length, 1);
+        assert.equal((await since(second(1000))).length, 0);
+        const { count } = await Repo.updateAll(User, { set: { age: 1 } }, (q) =>
+          q.where("inserted_at", "<", second(1000)),
+        );
+        assert.equal(count, 1);
+      } finally {
+        if (zone === undefined) delete process.env.TZ;
+        else process.env.TZ = zone;
+      }
+    });
+
     test("all loads the rows of a Kysely query through the schema", async () => {
       await insertUser({ age: 20 });
       await insertUser({ email: "bob@example.com", age: 40 });

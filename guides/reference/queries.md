@@ -38,6 +38,13 @@ from(Post).where((eb) =>
 );
 ```
 
+A value compared with a column of the schema's table (`=`, `<`, `in`, …) is cast and dumped with
+the field's type, as `^value` is in Ecto, so a `Date` compares with a `t.utcDatetime` column on every
+database. A value that cannot be cast throws a `CastError`. Kysely's types for SQLite describe what
+the driver returns, so there they ask for ISO text and `1` for `true`: those are taken too. Values
+compared with joined tables and in subqueries go to the driver as written, and so do `sql.val(…)`
+values.
+
 The columns are qualified with the table (`posts.id, posts.title, …`), so joins keep the schema's
 columns. It may select more columns only for the schema's fields: one named after a field overrides
 it, and one named after a virtual field sets it

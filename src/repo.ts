@@ -27,6 +27,7 @@ import {
   isCompiledQuery,
   Kysely,
   type KyselyPlugin,
+  sql as ksql,
   type MergeResult,
   type RawBuilder,
   type SelectQueryBuilder,
@@ -44,6 +45,7 @@ import {
   type QueryEvent,
   type TransactionMode,
 } from "./adapter.ts";
+import type { DumpParam } from "./assoc-join.ts";
 import type {
   AssociationName,
   MergeFields,
@@ -112,6 +114,7 @@ import {
   type SchemaOf,
   type ValueOfField,
 } from "./schema.ts";
+import { schemaParamsPlugin } from "./schema-params.ts";
 import { type CompiledSql, isCompiledSql, Sql, sql } from "./sql.ts";
 import {
   CastError,
@@ -1678,7 +1681,11 @@ function bind<DB>(
     let narrowed = query as SelectQueryBuilder<any, any, any>;
     const filters = getByFilters(schema, clauses(schema));
     for (const [field, value] of dumpFields("query", schema, filters))
-      narrowed = narrowed.where(`${schema.source}.${field}`, "=", value);
+      narrowed = narrowed.where(
+        `${schema.source}.${field}`,
+        "=",
+        ksql.val(value),
+      );
     return oneRow(fn, [narrowed]);
   }
 
@@ -1700,6 +1707,30 @@ function bind<DB>(
     UpdateQueryNode: "update",
     DeleteQueryNode: "delete",
     MergeQueryNode: "merge",
+  };
+
+  /**
+   * Casts and dumps a value a query compares with a schema's field. A value
+   * the driver would return, as Kysely's types ask for on SQLite (`1` for
+   * `true`), is loaded instead.
+   */
+  const whereParam: DumpParam = (schema, field, value) => {
+    let typed: unknown;
+    try {
+      typed = queryParam(schema, field, value);
+    } catch (error) {
+      const type = persistedField(schema, field);
+      const loaded = (() => {
+        try {
+          return loadValue(type, adapter.load(type.type, value));
+        } catch {
+          return undefined;
+        }
+      })();
+      if (!loaded?.ok) throw error;
+      typed = loaded.value;
+    }
+    return dumpFields("query", schema, [[field, typed]])[0]?.[1];
   };
 
   function compileQuery(query: unknown, fn: string): CompiledQuery {
@@ -1747,7 +1778,7 @@ function bind<DB>(
    */
   function bound(query: UnboundQuery, joins: Joins): Compiled {
     const { db } = executor;
-    const dump = preloadContext.param;
+    const dump = whereParam;
     const of = schemaOfQuery(query);
     if (of === undefined) return { compiled: bindQuery(query, db, dump) };
     const { schema } = of;
@@ -2163,6 +2194,7 @@ function bind<DB>(
     // biome-ignore lint/suspicious/noExplicitAny: built for any table
     const builder = (executor.db as Kysely<any>)
       .updateTable(schema.source)
+      .withPlugin(schemaParamsPlugin(schema, whereParam))
       // biome-ignore lint/suspicious/noExplicitAny: Kysely's expression builder
       .set((eb: any) => ({
         ...Object.fromEntries(values),
@@ -2182,7 +2214,9 @@ function bind<DB>(
     refine: (query: never) => Compilable<unknown> = (q) => q,
   ): Promise<{ count: number }> {
     // biome-ignore lint/suspicious/noExplicitAny: built for any table
-    const builder = (executor.db as Kysely<any>).deleteFrom(schema.source);
+    const builder = (executor.db as Kysely<any>)
+      .deleteFrom(schema.source)
+      .withPlugin(schemaParamsPlugin(schema, whereParam));
     const result = await runWrite(
       compileQuery(refine(builder as never), "deleteAll"),
       schema.source,

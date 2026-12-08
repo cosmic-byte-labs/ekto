@@ -404,6 +404,64 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       assert.equal(count, 0);
     });
 
+    test("dumps the values a from(Schema) query compares with its fields", async () => {
+      const { from } = queries<DB>();
+      const ann = await insertUser({ admin: true });
+      await insertUser({ email: "bob@example.com" });
+      const before = new Date(ann.inserted_at.getTime() - 1000);
+      const after = new Date(ann.inserted_at.getTime() + 1000);
+
+      // Kysely's types ask for ISO text here; a Date works as on PostgreSQL.
+      const since = (date: Date) =>
+        from(User)
+          .where("inserted_at", ">", date as never)
+          .orderBy("email");
+      assert.equal((await Repo.all(since(before))).length, 2);
+      assert.equal((await Repo.all(since(after))).length, 0);
+      // toISOString() has milliseconds, which the stored text has not:
+      // it is dumped as the field's type, so the text compares as written.
+      const at = ann.inserted_at.toISOString();
+      const atOrBefore = from(User)
+        .where("email", "=", "ann@example.com")
+        .where("inserted_at", "<=", at);
+      assert.equal((await Repo.all(atOrBefore)).length, 1);
+      assert.equal(
+        (await Repo.all(from(User).where("users.admin", "=", true as never)))[0]
+          ?.email,
+        "ann@example.com",
+      );
+      assert.equal(
+        (await Repo.all(from(User).where("admin", "in", [true as never])))
+          .length,
+        1,
+      );
+      assert.equal(
+        await Repo.aggregate(
+          from(User).where("inserted_at", "<", after as never),
+          "count",
+        ),
+        2,
+      );
+      // What the driver returns, as Kysely's types ask for here, works too.
+      assert.equal(
+        (await Repo.all(from(User).where("admin", "=", 1))).length,
+        1,
+      );
+      await assert.rejects(
+        Repo.all(from(User).where("age", "=", "old" as never)),
+        /value 'old' in where cannot be cast to type integer in query/,
+      );
+
+      const updated = await Repo.updateAll(User, { set: { age: 3 } }, (q) =>
+        q.where("admin", "=", 1).where("inserted_at", "<", after as never),
+      );
+      assert.equal(updated.count, 1);
+      const deleted = await Repo.deleteAll(User, (q) =>
+        q.where("inserted_at", ">", before as never),
+      );
+      assert.equal(deleted.count, 2);
+    });
+
     test("Repo.all loads schema rows from Kysely queries", async () => {
       await insertUser({ admin: true });
       const admins = await Repo.all(

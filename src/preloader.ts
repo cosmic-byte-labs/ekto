@@ -755,7 +755,11 @@ function conditions(
   for (const { field, op, value } of reflection.where) {
     const column = `${table}.${field}`;
     if (op === "=") {
-      result = result.where(column, "=", context.param(related, field, value));
+      result = result.where(
+        column,
+        "=",
+        sql.val(context.param(related, field, value)),
+      );
     } else if (op === "in") {
       result = keyIn(
         context,
@@ -774,7 +778,9 @@ function conditions(
  * Filters a query to the rows whose column is one of the keys: `=` for one
  * key, `= ANY($1)` with the keys as one array parameter where the driver
  * takes one (as Ecto on PostgreSQL), and an `IN` list otherwise. The array
- * has no cast: the database gives it the type of the column.
+ * has no cast: the database gives it the type of the column. The values
+ * are dumped already, so they go in as `sql.val`, which the Repo does not
+ * dump again.
  */
 function keyIn(
   context: PreloadContext,
@@ -782,13 +788,17 @@ function keyIn(
   column: string,
   values: readonly unknown[],
 ): AnyQuery {
-  if (values.length === 1) return query.where(column, "=", values[0]);
+  if (values.length === 1) return query.where(column, "=", sql.val(values[0]));
   if (context.arrayParameters) {
     return query.where(
       sql<boolean>`${sql.ref(column)} = any(${sql.val(values)})`,
     );
   }
-  return query.where(column, "in", values);
+  return query.where(
+    column,
+    "in",
+    values.map((value) => sql.val(value)),
+  );
 }
 
 /** An owner key as a query parameter, of the related key's type. */

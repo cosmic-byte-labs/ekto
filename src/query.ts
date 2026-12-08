@@ -51,6 +51,7 @@ import {
 } from "./association.ts";
 import { checkPreloadSpec } from "./preloader.ts";
 import { type AnySchema, type Infer, isSchema } from "./schema.ts";
+import { dumpSchemaParams } from "./schema-params.ts";
 
 /** The message of running or printing a query without a Repo. */
 const NO_DATABASE =
@@ -796,7 +797,8 @@ export function builderOf(query: UnboundQuery): AnySelect {
 /**
  * Compiles a query of `queries()` with `db`, a Repo's Kysely instance, so
  * that its dialect and plugins apply. The values of association joins
- * (`joinAssoc`) are cast and dumped with `dump`. `node` is compiled in
+ * (`joinAssoc`), and those a `from(Schema)` query compares with its
+ * columns, are cast and dumped with `dump`. `node` is compiled in
  * place of the query's own node when given.
  */
 export function bindQuery(
@@ -807,8 +809,11 @@ export function bindQuery(
   node: RootOperationNode = query.query,
 ): CompiledQuery {
   const executor = db.getExecutor();
+  const schema = schemaQueries.get(query.queryId)?.schema;
+  const dumped =
+    schema === undefined ? node : dumpSchemaParams(node, schema, dump);
   return executor.compileQuery(
-    executor.transformQuery(resolveParams(node, dump), query.queryId),
+    executor.transformQuery(resolveParams(dumped, dump), query.queryId),
     query.queryId,
   );
 }
