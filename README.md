@@ -116,13 +116,22 @@ const posts = await repo.all(repo.assoc(user, "posts")); // a query
 user.name.toUpperCase(); // not a query, ever
 ```
 
-Related records are loaded when you ask for them, for all the records at once: one query for
-the users, one for all their posts, however many users there are. So a preload never turns
-into the N+1 problem, where a list of a thousand users becomes a thousand and one queries
-because each user's posts are fetched separately.
+Related records are loaded when you ask for them, for all the records at once. That is what
+keeps a page from running into the N+1 problem, which is this loop, in any library:
+
+```ts
+const users = await repo.all(User); // 1 query
+for (const user of users) {
+  const posts = await repo.all(repo.assoc(user, "posts")); // 1 more, for every user
+}
+// a thousand users: 1,001 queries
+```
+
+A preload loads the posts of all the users in one query:
 
 ```ts
 const users = await repo.all(from(User, { preload: "posts" }));
+// a thousand users: 2 queries
 users[0]?.posts; // Post[], and a type error if you had not asked
 ```
 
