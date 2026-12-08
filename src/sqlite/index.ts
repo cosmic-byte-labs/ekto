@@ -407,8 +407,10 @@ function connector(driver: SqliteDriverName) {
       throw new TypeError(
         'No SQLite database path specified. Give the Repo a database: createRepo({ adapter: sqlite(), database: "path/to/database.db" })',
       );
-    if (database === ":memory:" && poolSize !== 1)
-      throw new TypeError("In memory databases must have a poolSize of 1");
+    if (poolSize !== 1)
+      throw new TypeError(
+        `A Repo on SQLite has one connection, got poolSize: ${poolSize}`,
+      );
     const open = async () => {
       const db = await openFile(database);
       try {

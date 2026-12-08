@@ -204,12 +204,42 @@ describe("a Repo's pool", () => {
     await repo.stop();
   });
 
-  test("an in-memory SQLite database needs a pool of one", async () => {
-    assert.throws(
-      () =>
-        createRepo({ adapter: sqlite(), database: ":memory:", poolSize: 2 }),
-      /In memory databases must have a poolSize of 1/,
+  test("a Repo with one connection refuses to be used inside its own transaction", async () => {
+    const repo = createRepo({ adapter: sqlite(), database: ":memory:" });
+    const inside = /cannot use the Repo inside its own transaction/;
+    let later: Promise<unknown> = Promise.resolve();
+    await assert.rejects(
+      repo.transact(async () => {
+        await repo.query(sql`select 1`);
+        return { ok: true };
+      }),
+      inside,
     );
+    await assert.rejects(
+      repo.transact(async () => repo.transact(async () => ({ ok: true }))),
+      inside,
+    );
+    const result = await repo.transact(async (tx) => {
+      later = new Promise((resolve) => setTimeout(resolve, 20)).then(() =>
+        repo.query(sql`select 1 as n`),
+      );
+      await tx.query(sql`select 1`);
+      return tx.transact(async (inner) => {
+        await inner.query(sql`select 1`);
+        return { ok: true };
+      });
+    });
+    assert.ok(result.ok);
+    await later;
+    await repo.stop();
+  });
+
+  test("a Repo on SQLite has a pool of one", async () => {
+    for (const database of [":memory:", join(dir, "two.db")])
+      assert.throws(
+        () => createRepo({ adapter: sqlite(), database, poolSize: 2 }),
+        /A Repo on SQLite has one connection, got poolSize: 2/,
+      );
     await createRepo({ adapter: sqlite(), database: ":memory:" }).stop();
   });
 

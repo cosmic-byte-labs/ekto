@@ -276,6 +276,11 @@ export interface ExecutorContext {
   readonly stop: () => Promise<void>;
 }
 
+/** The transactions this async context is inside, of Repos with one connection. */
+const heldConnections = new AsyncLocalStorage<
+  readonly { readonly context: ExecutorContext; open: boolean }[]
+>();
+
 /**
  * Runs queries on one Kysely handle: the Repo's instance, or a
  * transaction or savepoint ekto started on it. Ecto finds the transaction
@@ -318,6 +323,20 @@ export class Executor<DB = unknown> {
     return this.#depth > this.#base;
   }
 
+  /** Throws when this Repo's only connection is held by a transaction around the call. */
+  #checkConnectionIsFree(): void {
+    if (this.#depth !== 0) return;
+    const held = heldConnections
+      .getStore()
+      ?.some((entry) => entry.open && entry.context === this.context);
+    if (held)
+      throw new Error(
+        "cannot use the Repo inside its own transaction: the transaction " +
+          "holds the Repo's only connection, so the call would wait for it " +
+          "forever. Use the Repo that Repo.transact gives its function",
+      );
+  }
+
   /**
    * Starts a transaction, or a savepoint when this executor is already in
    * one, and returns an executor on it with the function that ends it:
@@ -334,6 +353,7 @@ export class Executor<DB = unknown> {
     const base = sandbox ? depth : this.#base;
     const fallback = this.context.transactionMode;
     if (this.#depth === 0) {
+      this.#checkConnectionIsFree();
       const start = () => this.db.startTransaction().execute();
       const asked = fallback === undefined ? undefined : (mode ?? fallback);
       const trx = await (asked === undefined
@@ -381,6 +401,7 @@ export class Executor<DB = unknown> {
     const compiled = isCompiledQuery(query)
       ? query
       : CompiledQuery.raw(query.sql, [...(query as CompiledSql).params]);
+    this.#checkConnectionIsFree();
     const start = performance.now();
     let error: unknown;
     try {
@@ -420,9 +441,19 @@ export class Executor<DB = unknown> {
   ): Promise<T> {
     const { executor, end: done } = await this.begin(false, mode);
     let result: T;
+    const held =
+      this.#depth === 0 && this.context.config.poolSize === 1
+        ? { context: this.context, open: true }
+        : undefined;
     try {
-      result = await fn(executor);
+      result = await (held
+        ? heldConnections.run(
+            [...(heldConnections.getStore() ?? []), held],
+            () => fn(executor),
+          )
+        : fn(executor));
     } catch (error) {
+      if (held) held.open = false;
       try {
         await done(false);
       } catch {
@@ -430,6 +461,7 @@ export class Executor<DB = unknown> {
       }
       throw error;
     }
+    if (held) held.open = false;
     await done(commit(result));
     return result;
   }

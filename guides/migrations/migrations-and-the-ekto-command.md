@@ -90,7 +90,7 @@ warning posts.title: the field is nullable, but the column is NOT NULL
 2 schemas checked: 1 error, 1 warning
 ```
 
-`migrate`, `rollback` and `status` start the Repo with a pool of 2 (`--pool-size N`). On PostgreSQL
+`migrate`, `rollback` and `status` start the Repo with a pool of 2 (`--pool-size N`; 1 on SQLite). On PostgreSQL
 the migration lock holds one connection while another runs the migration, so a pool of one fails.
 `migrationLock: "pgAdvisoryLock"` in the config takes a PostgreSQL advisory lock instead of locking
 the migrations table in a transaction. Other options: `--config`, `--no-lock`, and

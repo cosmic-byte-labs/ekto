@@ -10,6 +10,9 @@ group: Reference
 `{ ok: true, ... }` to commit and `{ ok: false, ... }` to roll back; either is returned. A thrown
 error rolls back and is rethrown. Nested calls use savepoints.
 
+Use `tx` inside the function, not `repo`: `repo` runs its queries on another connection, outside the
+transaction. A Repo with one connection, as on SQLite, has no other and throws.
+
 ```ts
 const result = await repo.transact(async (tx) => {
   const user = await tx.insert(changeset(User.new(), params));

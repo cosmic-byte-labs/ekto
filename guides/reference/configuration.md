@@ -38,8 +38,8 @@ const repo = createRepo<DB>({
 [transaction modes on SQLite](transactions-and-multi.md#transaction-modes-on-sqlite).
 
 A Repo on SQLite has one connection: its queries run one after the other, and a transaction makes
-the others wait until it ends, so two transactions of one Repo never overlap. A larger `poolSize`
-adds nothing, as Kysely gives out one SQLite connection at a time. node-sqlite3 runs queries on
+the others wait until it ends, so two transactions of one Repo never overlap. A `poolSize` other
+than 1 throws, as Kysely gives out one SQLite connection at a time. node-sqlite3 runs queries on
 libuv's thread pool, so a query waiting up to `busyTimeout` for the write lock of another process
 does not block the event loop.
 

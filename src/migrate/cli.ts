@@ -111,7 +111,7 @@ options:
   --to VERSION          run up to (or roll back down to) VERSION, inclusive
   --to-exclusive VERSION  as --to, without VERSION itself
   --no-lock             do not lock the migrations table
-  --pool-size N         migrate, rollback and status: the Repo's pool size (default 2)
+  --pool-size N         migrate, rollback and status: the Repo's pool size (default 2; 1 on SQLite)
   --config FILE         configuration file (default: ekto.config.ts or .js)
   --migrations-folder DIR  migrations folder (overrides the configuration)
   --schemas-folder DIR  schemas folder, for gen.schema, gen.schemas and check
@@ -373,9 +373,12 @@ export async function main(
   const config = await loadConfig(values.config);
   // Started for the command with a pool of two, as `mix ecto.migrate`
   // starts the Repo: one connection for the lock, one for the migrations.
+  // SQLite has one connection.
   const repo = createRepo({
     ...config.repo,
-    poolSize: number("pool-size", values["pool-size"]) ?? 2,
+    poolSize:
+      number("pool-size", values["pool-size"]) ??
+      Math.min(2, config.repo.adapter.defaultPoolSize),
   });
   try {
     const migrator = createMigrator({
