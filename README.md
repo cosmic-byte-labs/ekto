@@ -172,11 +172,41 @@ const result = await repo.transact(
 if (!result.ok) result.step; // "user" or "project"; nothing was written
 ```
 
+### Migrations you can roll back
+
+The database changes with the code, in files that sit beside it. A migration says what to
+create, and ekto works out how to undo it:
+
+```ts
+// migrations/20260115103000_create_users.ts
+import { migration, table, uniqueIndex } from "ekto/migrate";
+
+export default migration({
+  change(m) {
+    m.create(table("users"), (t) => {
+      t.add("id", "bigserial", { primaryKey: true });
+      t.add("email", "string", { null: false });
+      t.add("name", "string");
+      t.timestamps();
+    });
+    m.create(uniqueIndex("users", ["email"]));
+  },
+});
+```
+
+```bash
+npx ekto gen.migration create_users  # write an empty migration
+npx ekto migrate                     # run what has not run yet
+npx ekto rollback                    # undo the last one: drops the index, then the table
+```
+
+Each migration runs in a transaction, so one that fails halfway leaves nothing behind. The
+guides cover changing a busy PostgreSQL database safely.
+
 ### And the rest of what an application needs
 
-Migrations with an `ekto` command that generates, runs and rolls them back, with guides on
-changing a busy PostgreSQL database safely. Upserts, bulk writes and optimistic locking. A
-connection pool the Repo owns. All of it is in the [documentation](#documentation).
+Upserts, bulk writes and optimistic locking. A connection pool the Repo owns. Schemas
+generated from a database you already have. All of it is in the [documentation](#documentation).
 
 ## How it compares
 
