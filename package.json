@@ -13,7 +13,7 @@
     "url": "https://github.com/cosmic-byte-labs/ekto/issues"
   },
   "type": "module",
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.26.0",
   "engines": {
     "node": ">=24.3.0"
   },
@@ -59,8 +59,8 @@
     "check": "biome check . && tsc --noEmit && pnpm test && pnpm build && pnpm docs:check"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.7",
-    "@types/node": "^26.6.6",
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "kysely": "0.29.9",
     "pg": "^8.23.1",
