@@ -297,8 +297,8 @@ The `users` table comes from a migration; see
 
 ## Documentation
 
-The guides and the API reference are one site, built with [TypeDoc](https://typedoc.org) from
-this repository: `pnpm docs:build` writes it to `docs/api`. The guides are also readable here:
+The guides and the API reference are one site: **<https://cosmic-byte-labs.github.io/ekto/>**.
+The guides are also readable here:
 
 **Introduction**
 
