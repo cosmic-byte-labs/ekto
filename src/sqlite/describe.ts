@@ -130,7 +130,8 @@ const FITS: Readonly<Record<BaseType, readonly Affinity[]>> = {
 };
 
 // The primitive types a column of each recognized migration type holds: a
-// column declared DATE or JSON says what it is for, whatever its affinity.
+// column declared DATE or JSON says what it is for, and its affinity
+// (NUMERIC, as of every type SQLite does not know) says nothing more.
 const DECLARED: Readonly<Record<string, readonly BaseType[]>> = {
   boolean: ["boolean"],
   date: ["date"],
@@ -142,9 +143,10 @@ const DECLARED: Readonly<Record<string, readonly BaseType[]>> = {
 };
 
 /**
- * `Adapter.columnFits` for SQLite. Columns have affinities, not types, so a
- * column fits when its affinity stores the type's values unchanged, or when
- * its declared type names the type (`DATE`, `JSON`, `UUID`…).
+ * `Adapter.columnFits` for SQLite. Columns have affinities, not types: a
+ * column whose declared type names a type (`DATE`, `JSON`, `UUID`…) fits
+ * that type alone, and any other fits when its affinity stores the type's
+ * values unchanged.
  */
 export function columnFits(
   column: ColumnDescription,
@@ -154,12 +156,10 @@ export function columnFits(
   const declared =
     typeof column.type === "string" ? DECLARED[column.type] : undefined;
   // Arrays are stored as JSON text.
-  if (typeof type !== "string")
-    return (
-      affinity(column.dbType) === "TEXT" || (declared?.includes("map") ?? false)
-    );
-  return (
-    FITS[type].includes(affinity(column.dbType)) ||
-    (declared?.includes(type) ?? false)
-  );
+  if (declared !== undefined)
+    return declared.includes(typeof type === "string" ? type : "map");
+  const stored = affinity(column.dbType);
+  return typeof type === "string"
+    ? FITS[type].includes(stored)
+    : stored === "TEXT";
 }

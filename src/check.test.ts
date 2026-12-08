@@ -248,10 +248,17 @@ describe("checkSchemas on SQLite", () => {
       ratio: t.integer(),
       untyped: t.string(),
       tags: t.map(),
+      // A declared type that names a type fits that type alone, though its
+      // NUMERIC affinity would store numbers.
+      seen: t.integer(),
+      token: t.float(),
+      meta: t.boolean(),
+      flag: t.integer(),
+      amount: t.integer(),
     });
     assert.deepEqual(
       (await checkSchemas(repo, [Wrong])).map((m) => m.column),
-      ["day", "ratio", "untyped"],
+      ["day", "ratio", "untyped", "seen", "token", "meta", "flag"],
     );
   });
 });
