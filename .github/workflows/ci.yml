@@ -48,7 +48,7 @@ jobs:
         run: pnpm test
         env:
           EKTO_PG_URL: postgres://postgres:postgres@localhost:5432/ekto_test
-      - name: Build
-        run: pnpm build
+      - name: Build and check the package
+        run: pnpm pack:check
       - name: API docs
         run: pnpm docs:check

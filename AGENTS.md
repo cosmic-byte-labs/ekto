@@ -10,13 +10,14 @@ Repo that is the only part that touches the database. It is a library; there is 
 
 ```bash
 pnpm install --frozen-lockfile   # once per worktree (slot setup does it)
-pnpm check                       # lint + typecheck + tests + build + docs:check; run before pushing
+pnpm check                       # lint + typecheck + tests + pack:check + docs:check; run before pushing
 pnpm test                        # node --test over src/**/*.test.ts
 node --test src/index.test.ts    # one file
 pnpm test:coverage               # tests with Node's built-in coverage
 EKTO_PG_URL=postgres://… pnpm test  # also run the Repo tests against PostgreSQL (skipped without it)
 pnpm format                      # Biome: fix formatting and lint where it can
 pnpm build                       # tsc → dist/ (tests excluded)
+pnpm pack:check                  # build, publint, attw, then install the tarball and use it (needs npm's registry)
 pnpm docs:build                  # TypeDoc → docs/api/ (git-ignored); docs:check only validates
 ```
 
@@ -45,4 +46,6 @@ pnpm docs:build                  # TypeDoc → docs/api/ (git-ignored); docs:che
 - **Guides** are Markdown in `guides/`, after Ecto's guides (ex_doc extras), listed in
   `typedoc.json` `projectDocuments` with a `title` and `group` in their frontmatter; TypeDoc
   renders them beside the API docs. Keep their examples working: run them against a database when
-  you change them or the API they use.
+  you change them or the API they use. `src/doc-examples.test.ts` typechecks every `ts` block of
+  the README and the guides against the source (names a block does not declare are left
+  unchecked); put `<!-- no-check -->` on the line before a block that cannot compile on its own.

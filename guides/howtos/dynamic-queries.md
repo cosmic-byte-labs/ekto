@@ -183,6 +183,7 @@ in `filterWhere` now needs to go through the join.
 
 Our final solution would look like this:
 
+<!-- no-check -->
 ```ts
 export function filter(params: Params) {
   return (

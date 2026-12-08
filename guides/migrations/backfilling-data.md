@@ -94,6 +94,7 @@ There are four keys to backfilling safely:
 
 To disable the migration transactions, add these options to your migration:
 
+<!-- no-check -->
 ```ts
 export default migration({
   disableDdlTransaction: true,
