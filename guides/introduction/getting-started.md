@@ -31,7 +31,7 @@ ekto is not on the npm registry; it comes from the tarball of its GitHub release
 
 ```bash
 npm install kysely pg \
-  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.1.1/ekto-1.1.1.tgz
+  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.0.0/ekto-1.0.0.tgz
 ```
 
 (This guide uses npm; pnpm, yarn and bun work just as well.)
@@ -837,7 +837,7 @@ To follow this guide with SQLite instead of PostgreSQL, install `sqlite3` instea
 
 ```bash
 npm install kysely sqlite3 \
-  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.1.1/ekto-1.1.1.tgz
+  https://github.com/cosmic-byte-labs/ekto/releases/download/v1.0.0/ekto-1.0.0.tgz
 ```
 
 and use the SQLite adapter, with the path of the database file, in `src/repo.ts` and
