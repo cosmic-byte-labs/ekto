@@ -29,6 +29,8 @@ import {
   type KyselyPlugin,
   type MergeResult,
   type RawBuilder,
+  type SelectQueryBuilder,
+  SelectQueryNode,
   type UpdateQueryBuilder,
   type UpdateResult,
 } from "kysely";
@@ -476,24 +478,45 @@ export interface Repo<DB = any> {
     options?: DeleteOptions<D>,
   ): Promise<D>;
 
-  /** Fetches a record by primary key, or `null` (Ecto's `Repo.get/3`). */
+  /**
+   * Fetches a record by primary key, or `null` (Ecto's `Repo.get/3`). In
+   * place of the schema it takes a `from(Schema)` query, with its
+   * preloads and its lock: `tx.get(from(Task).forUpdate(), id)`.
+   */
   get<S extends AnySchema>(schema: S, id: unknown): Promise<Infer<S> | null>;
+  get<Q extends Query>(
+    query: Q & CheckSelection<Q>,
+    id: unknown,
+  ): Promise<ResultOf<Q> | null>;
   /** Like `get`, but throws `NoResultsError` when there is no such record. */
   getOrThrow<S extends AnySchema>(schema: S, id: unknown): Promise<Infer<S>>;
+  getOrThrow<Q extends Query>(
+    query: Q & CheckSelection<Q>,
+    id: unknown,
+  ): Promise<ResultOf<Q>>;
   /**
    * Fetches the record whose fields equal the given values, or `null`
    * (Ecto's `Repo.get_by/3`). Throws `MultipleResultsError` when more than
-   * one matches.
+   * one matches. Takes a `from(Schema)` query in place of the schema, as
+   * `get` does.
    */
   getBy<S extends AnySchema>(
     schema: S,
     clauses: Readonly<Partial<Infer<S>>>,
   ): Promise<Infer<S> | null>;
+  getBy<Q extends Query>(
+    query: Q & CheckSelection<Q>,
+    clauses: Readonly<Partial<ResultOf<Q>>>,
+  ): Promise<ResultOf<Q> | null>;
   /** Like `getBy`, but throws `NoResultsError` when no record matches. */
   getByOrThrow<S extends AnySchema>(
     schema: S,
     clauses: Readonly<Partial<Infer<S>>>,
   ): Promise<Infer<S>>;
+  getByOrThrow<Q extends Query>(
+    query: Q & CheckSelection<Q>,
+    clauses: Readonly<Partial<ResultOf<Q>>>,
+  ): Promise<ResultOf<Q>>;
 
   /**
    * Fetches all records of a schema (Ecto's `Repo.all/2`). With a query,
@@ -1585,8 +1608,9 @@ function bind<DB>(
     return row === undefined ? null : load(schema, row, loader);
   }
 
-  function getByQuery(schema: AnySchema, clauses: Values): CompiledSql {
-    const filters = Object.entries(clauses).map(([field, value]) => {
+  /** The clauses of `getBy`, cast to their fields' types. */
+  function getByFilters(schema: AnySchema, clauses: Values) {
+    return Object.entries(clauses).map(([field, value]) => {
       if (value === null || value === undefined) {
         throw new TypeError(
           `${String(value)} given for ${field}; comparison with null is forbidden ` +
@@ -1595,10 +1619,17 @@ function bind<DB>(
       }
       return [field, queryParam(schema, field, value)] as const;
     });
-    return selectSql(schema, dumpFields("query", schema, filters));
   }
 
-  function getQuery(schema: AnySchema, id: unknown): CompiledSql {
+  function getByQuery(schema: AnySchema, clauses: Values): CompiledSql {
+    return selectSql(
+      schema,
+      dumpFields("query", schema, getByFilters(schema, clauses)),
+    );
+  }
+
+  /** The primary key of `Repo.get` as the clauses of `getBy`. */
+  function idClause(schema: AnySchema, id: unknown): Values {
     const [key, ...rest] = schema.primaryKey;
     if (key === undefined || rest.length > 0) {
       throw new TypeError(
@@ -1611,7 +1642,35 @@ function bind<DB>(
         "cannot perform Repo.get because the given value is null",
       );
     }
-    return getByQuery(schema, { [key]: id });
+    return { [key]: id };
+  }
+
+  function getQuery(schema: AnySchema, id: unknown): CompiledSql {
+    return getByQuery(schema, idClause(schema, id));
+  }
+
+  /**
+   * Runs `get` or `getBy` on a `from(Schema)` query: the query with the
+   * clauses added to it.
+   */
+  async function getFrom(
+    fn: string,
+    query: unknown,
+    clauses: (schema: AnySchema) => Values,
+  ): Promise<{ row: object | null; sql: string }> {
+    const unbound = isCompilable(query) ? query.compile() : undefined;
+    const of = isUnboundQuery(unbound) ? schemaOfQuery(unbound) : undefined;
+    if (of === undefined) {
+      throw new TypeError(
+        `Repo.${fn} expects a schema or a from(Schema) query, got: ${inspect(query)}`,
+      );
+    }
+    const { schema } = of;
+    // biome-ignore lint/suspicious/noExplicitAny: a query of any table
+    let narrowed = query as SelectQueryBuilder<any, any, any>;
+    for (const [field, value] of getByFilters(schema, clauses(schema)))
+      narrowed = narrowed.where(`${schema.source}.${field}`, "=", value);
+    return oneRow(fn, [narrowed]);
   }
 
   async function oneOrThrow(
@@ -1718,7 +1777,50 @@ function bind<DB>(
         `Repo.${fn} was given a Kysely ${write} query; run writes with Repo.exec`,
       );
     }
-    return result;
+    return withLock(result, fn);
+  }
+
+  const lockModifiers: ReadonlySet<string> = new Set([
+    "ForUpdate",
+    "ForNoKeyUpdate",
+    "ForShare",
+    "ForKeyShare",
+    "NoWait",
+    "SkipLocked",
+  ]);
+
+  /**
+   * Checks a query with a row lock (`forUpdate()` and the like). It needs
+   * a transaction, which holds the lock. Where there are no row locks
+   * (SQLite), it needs an `immediate` one, whose write lock does the same,
+   * and runs without the clause.
+   */
+  function withLock(result: Compiled, fn: string): Compiled {
+    const node = result.compiled.query;
+    if (!SelectQueryNode.is(node)) return result;
+    const kept = (node.endModifiers ?? []).filter(
+      (m) => m.modifier === undefined || !lockModifiers.has(m.modifier),
+    );
+    if (kept.length === (node.endModifiers ?? []).length) return result;
+    if (adapter.rowLocks) {
+      if (executor.inTransaction) return result;
+      throw new Error(
+        `Repo.${fn} was given a query with a row lock outside a transaction, ` +
+          "where the lock is released as soon as it is taken. Run it inside " +
+          "Repo.transact",
+      );
+    }
+    if (executor.transactionMode !== "immediate") {
+      throw new Error(
+        `Repo.${fn} was given a query with a row lock, which ${adapter.name} ` +
+          'does not have. Run it inside Repo.transact with { mode: "immediate" }, ' +
+          "which holds the write lock from its start",
+      );
+    }
+    const compiled = executor.db
+      .getExecutor()
+      .compileQuery({ ...node, endModifiers: kept }, result.compiled.queryId);
+    return { ...result, compiled };
   }
 
   /**
@@ -1856,6 +1958,11 @@ function bind<DB>(
     if (rows.length > 1) throw new MultipleResultsError(text, rows.length);
     const [row = null] = await preloaded(rows, spec);
     return { row, sql: text };
+  }
+
+  function found({ row, sql: text }: { row: object | null; sql: string }) {
+    if (row === null) throw new NoResultsError(text);
+    return row;
   }
 
   async function query(input: unknown): Promise<QueryResult<object>> {
@@ -2306,22 +2413,34 @@ function bind<DB>(
     delete: remove as Repo["delete"],
     deleteOrThrow: ((input: object, options?: DeleteOptions<object>) =>
       orThrow("delete", remove(input, options))) as Repo["deleteOrThrow"],
-    get: (async (schema: AnySchema, id: unknown) =>
-      one(schema, getQuery(schema, id))) as Repo["get"],
-    getOrThrow: (async (schema: AnySchema, id: unknown) =>
-      oneOrThrow(schema, getQuery(schema, id))) as Repo["getOrThrow"],
-    getBy: (async (schema: AnySchema, clauses: Values) =>
-      one(schema, getByQuery(schema, clauses))) as Repo["getBy"],
-    getByOrThrow: (async (schema: AnySchema, clauses: Values) =>
-      oneOrThrow(schema, getByQuery(schema, clauses))) as Repo["getByOrThrow"],
+    get: (async (source: unknown, id: unknown) =>
+      isSchema(source)
+        ? one(source, getQuery(source, id))
+        : (await getFrom("get", source, (schema) => idClause(schema, id)))
+            .row) as Repo["get"],
+    getOrThrow: (async (source: unknown, id: unknown) =>
+      isSchema(source)
+        ? oneOrThrow(source, getQuery(source, id))
+        : found(
+            await getFrom("getOrThrow", source, (schema) =>
+              idClause(schema, id),
+            ),
+          )) as Repo["getOrThrow"],
+    getBy: (async (source: unknown, clauses: Values) =>
+      isSchema(source)
+        ? one(source, getByQuery(source, clauses))
+        : (await getFrom("getBy", source, () => clauses)).row) as Repo["getBy"],
+    getByOrThrow: (async (source: unknown, clauses: Values) =>
+      isSchema(source)
+        ? oneOrThrow(source, getByQuery(source, clauses))
+        : found(
+            await getFrom("getByOrThrow", source, () => clauses),
+          )) as Repo["getByOrThrow"],
     all: all as Repo["all"],
     one: (async (...args: [unknown] | [unknown, unknown]) =>
       (await oneRow("one", args)).row) as Repo["one"],
-    oneOrThrow: (async (...args: [unknown] | [unknown, unknown]) => {
-      const { row, sql: text } = await oneRow("oneOrThrow", args);
-      if (row === null) throw new NoResultsError(text);
-      return row;
-    }) as Repo["oneOrThrow"],
+    oneOrThrow: (async (...args: [unknown] | [unknown, unknown]) =>
+      found(await oneRow("oneOrThrow", args))) as Repo["oneOrThrow"],
     exists: exists as Repo["exists"],
     aggregate: aggregate as Repo["aggregate"],
     query: query as Repo["query"],

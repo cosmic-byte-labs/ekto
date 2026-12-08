@@ -21,6 +21,7 @@ import {
 import { Multi } from "./multi.ts";
 import type { KyselyDB } from "./postgres/index.ts";
 import { connectPg, skipWithoutPg } from "./postgres.test-helper.ts";
+import { queries } from "./query.ts";
 import type { Repo } from "./repo.ts";
 import { getMeta, type Infer, type New, schema, t } from "./schema.ts";
 import { sql } from "./sql.ts";
@@ -83,6 +84,7 @@ const DDL = `
 `;
 
 type DB = KyselyDB<[typeof User, typeof Post]>;
+const { from } = queries<DB>();
 
 const userChangeset = (
   data: Infer<typeof User> | New<typeof User>,
@@ -517,6 +519,64 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         Repo.getBy(User, { name: null }),
         /comparison with null is forbidden/,
       );
+    });
+
+    test("take a from(Schema) query in place of the schema", async () => {
+      const user = await insertUser({ name: "Ann" });
+      const named = from(User).where("name", "=", "Ann");
+      assert.equal((await Repo.get(named, String(user.id)))?.id, user.id);
+      assert.equal(
+        await Repo.get(from(User).where("name", "=", "Bob"), 1),
+        null,
+      );
+      assert.equal((await Repo.getOrThrow(named, user.id)).email, user.email);
+      await assert.rejects(Repo.getOrThrow(named, 999), NoResultsError);
+      await assert.rejects(Repo.get(named, "abc"), CastError);
+      await assert.rejects(
+        Repo.getBy(named, { age: null }),
+        /comparison with null is forbidden/,
+      );
+      assert.equal(
+        (await Repo.getByOrThrow(from(User), { name: "Ann" })).id,
+        user.id,
+      );
+      await assert.rejects(
+        Repo.getByOrThrow(from(User), { name: "Cid" }),
+        NoResultsError,
+      );
+      await assert.rejects(
+        Repo.get(from("repo_users").selectAll() as never, 1),
+        /Repo.get expects a schema or a from\(Schema\) query/,
+      );
+    });
+
+    test("a query with a row lock needs a transaction, and locks the row", async () => {
+      const user = await insertUser();
+      const locked = from(User).forUpdate();
+      for (const read of [
+        () => Repo.get(locked, user.id),
+        () => Repo.one(locked),
+        () => Repo.all(locked),
+      ])
+        await assert.rejects(read(), /row lock outside a transaction/);
+
+      const other = connectPg<DB>();
+      try {
+        const result = await Repo.transact(async (tx) => {
+          const mine = await tx.getOrThrow(locked, user.id);
+          await assert.rejects(
+            other.transact(async (theirs) => {
+              await theirs.get(from(User).forUpdate().noWait(), user.id);
+              return { ok: true };
+            }),
+            /could not obtain lock/,
+          );
+          return { ok: true, value: mine.id } as const;
+        });
+        assert.deepEqual(result, { ok: true, value: user.id });
+      } finally {
+        await other.stop();
+      }
     });
 
     test("results are typed as loaded records", async () => {

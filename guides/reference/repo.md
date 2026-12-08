@@ -18,6 +18,13 @@ const hasUsers = await repo.exists(User);
 const count = await repo.aggregate(User, "count");
 ```
 
+`get` and `getBy` take a `from(Schema)` query in place of the schema, with its conditions, preloads
+and [lock](transactions-and-multi.md#locking-a-row):
+
+```ts
+const post = await repo.get(from(Post, { preload: ["comments"] }), 1);
+```
+
 Writes take a changeset (or a record) and return a result instead of throwing on invalid input:
 
 ```ts

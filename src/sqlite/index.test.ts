@@ -10,6 +10,7 @@ import { hasMany } from "../association.ts";
 import { cast, change } from "../changeset.ts";
 import { ConstraintError } from "../errors.ts";
 import { Multi } from "../multi.ts";
+import { queries } from "../query.ts";
 import {
   createRepo,
   type Repo,
@@ -615,6 +616,32 @@ describe("SQLite transaction modes", () => {
       await sandboxed.checkin();
     }
     assert.equal(await count(), 0);
+  });
+
+  test("a query with a row lock runs in an immediate transaction, without the lock", async () => {
+    const { from } = queries<DB>();
+    const repo = repoWith();
+    const user = await repo.insertOrThrow(
+      userChangeset(User.new(), { email: "a@example.com" }),
+    );
+    const locked = from(User).forUpdate().skipLocked();
+    const needsImmediate = /row lock, which sqlite does not have/;
+    await assert.rejects(repo.get(locked, user.id), needsImmediate);
+    await assert.rejects(
+      repo.transact(async (tx) => ({
+        ok: true,
+        value: await tx.all(locked),
+      })),
+      needsImmediate,
+    );
+    const result = await repo.transact(
+      async (tx) => {
+        const found = await tx.get(locked, user.id);
+        return { ok: true, value: [found?.id, (await tx.all(locked)).length] };
+      },
+      { mode: "immediate" },
+    );
+    assert.deepEqual(result, { ok: true, value: [user.id, 1] });
   });
 
   test("rejects a mode it does not know", async () => {

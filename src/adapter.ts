@@ -130,6 +130,8 @@ export interface Adapter {
    * as they are, as Exqlite's ping does.
    */
   ping?(connection: DatabaseConnection): Promise<void>;
+  /** Whether the database locks rows for a query (`FOR UPDATE`; PostgreSQL). */
+  readonly rowLocks?: boolean;
   /** Whether an error aborts the transaction it happens in (PostgreSQL). */
   readonly abortsTransactionOnError?: boolean;
   /** Whether the driver has transaction modes (SQLite). */

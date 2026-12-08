@@ -124,4 +124,33 @@ the lock first: give the mode to the outermost `transact`. In the
 a savepoint, the same rule holds and no transaction is begun.
 
 PostgreSQL has no such modes and ignores the option: the same code runs there, but its
-transactions still overlap, so a check followed by a write needs a row lock or a constraint.
+transactions still overlap, so a check followed by a write needs a [row lock](#locking-a-row) or a
+constraint.
+
+## Locking a row
+
+On PostgreSQL, transactions that check something and then write are kept apart by locking a row
+they all read first. The lock goes on the query, with Kysely's `forUpdate()`:
+
+```ts
+const result = await repo.transact(
+  async (tx) => {
+    const room = await tx.getOrThrow(from(Room).forUpdate(), roomId);
+    const taken = await tx.aggregate(seatsOf(room), "count");
+    if (taken >= room.seats)
+      return { ok: false, error: "full" } as const;
+    return tx.insert(seatChangeset(room, params));
+  },
+  { mode: "immediate" },
+);
+```
+
+The second transaction waits at `getOrThrow` until the first ends, then counts. A query with a lock
+throws outside a transaction, where the lock would be released as soon as it was taken.
+
+SQLite has no row locks, and an `immediate` transaction needs none: there the query runs without
+the lock clause. In any other transaction on SQLite it throws. So the code above runs on both
+databases: the lock does the work on PostgreSQL, the mode on SQLite.
+
+`forUpdate()` is the lock most databases have. PostgreSQL's own `forNoKeyUpdate()`, `forShare()`,
+`skipLocked()` and `noWait()` work the same way.
