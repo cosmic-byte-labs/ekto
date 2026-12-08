@@ -74,5 +74,14 @@ const { rows } = await repo.updateAll(
 );
 ```
 
-Upserts use `onConflict` (`"raise"`, `"nothing"`, `"replaceAll"`, `{ replace: [...] }` or
-`{ replaceAllExcept: [...] }`) with `conflictTarget`, on `insert` and `insertAll`.
+Upserts use `onConflict` (`"raise"`, `"nothing"`, `"replaceAll"`, `{ replace: [...] }`,
+`{ replaceAllExcept: [...] }`, or `set` and `inc` as in `updateAll`) with `conflictTarget`, on
+`insert` and `insertAll`. `inc` adds to the existing row's value, as Ecto's
+`on_conflict: [inc: ...]`:
+
+```ts
+await repo.insertAll(Counter, [{ name: "visits", count: 1 }], {
+  onConflict: { inc: { count: 1 } },
+  conflictTarget: ["name"],
+});
+```

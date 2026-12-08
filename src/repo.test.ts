@@ -946,6 +946,54 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       assert.equal(replaced.token, ann.token);
     });
 
+    test("onConflict set and inc update the existing row, as Ecto's keyword list", async () => {
+      const ann = await insertUser({ name: "Ann", age: 30 });
+      const result = await Repo.insertOrThrow(
+        userChangeset(User.new(), { email: ann.email, name: "Anne" }),
+        {
+          onConflict: { set: { name: "Set" }, inc: { age: 2 } },
+          conflictTarget: ["email"],
+        },
+      );
+      assert.equal(result.id, ann.id);
+      const loaded = await Repo.getOrThrow(User, ann.id);
+      assert.deepEqual([loaded.name, loaded.age], ["Set", 32]);
+
+      const { count } = await Repo.insertAll(
+        User,
+        [
+          {
+            email: ann.email as string,
+            token: ann.token,
+            inserted_at: ann.inserted_at,
+            updated_at: ann.updated_at,
+          },
+        ],
+        {
+          onConflict: { inc: { age: 1, lock_version: 1 } },
+          conflictTarget: ["email"],
+        },
+      );
+      assert.equal(count, 1);
+      const again = await Repo.getOrThrow(User, ann.id);
+      assert.deepEqual([again.age, again.lock_version], [33, 2]);
+
+      await assert.rejects(
+        Repo.insertAll(User, [{ email: "x@y.z" }], {
+          // @ts-expect-error: not an integer
+          onConflict: { set: { age: "abc" } },
+          conflictTarget: ["email"],
+        }),
+        /value 'abc' in update cannot be cast to type integer/,
+      );
+      await assert.rejects(
+        Repo.insertAll(User, [{ email: "x@y.z" }], {
+          onConflict: { inc: { age: 1 } },
+        }),
+        /conflictTarget option is required/,
+      );
+    });
+
     test("checks the conflict options like Ecto", async () => {
       const cs = userChangeset(User.new(), { email: "a@b.c" });
       await assert.rejects(

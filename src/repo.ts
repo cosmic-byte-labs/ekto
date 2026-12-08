@@ -165,16 +165,26 @@ interface StaleOptions<D> {
 
 /**
  * What to do when an insert violates a unique constraint (Ecto's
- * `:on_conflict`): raise (the default), do nothing, or update the existing
- * row with the inserted values of some or all fields. Replacing all fields
- * includes the primary key and fields the insert did not set.
+ * `:on_conflict`): raise (the default), do nothing, update the existing
+ * row with the inserted values of some or all fields, or update it with
+ * `set` and `inc` as `updateAll` does. Replacing all fields includes the
+ * primary key and fields the insert did not set.
  */
 export type OnConflict<D> =
   | "raise"
   | "nothing"
   | "replaceAll"
   | { readonly replace: readonly (keyof D & string)[] }
-  | { readonly replaceAllExcept: readonly (keyof D & string)[] };
+  | { readonly replaceAllExcept: readonly (keyof D & string)[] }
+  | ConflictUpdate<D>;
+
+/** The updates of `onConflict` (Ecto's `on_conflict: [set: …, inc: …]`). */
+export interface ConflictUpdate<D> {
+  /** Values to set; cast and dumped through the field types. */
+  readonly set?: { readonly [K in keyof D]?: D[K] };
+  /** Amounts to add to the existing row's numeric fields. */
+  readonly inc?: { readonly [K in keyof D]?: number };
+}
 
 interface ConflictOptions<D> {
   readonly onConflict?: OnConflict<D>;
@@ -1353,6 +1363,30 @@ function bind<DB>(
     }
     if (onConflict === "nothing") return sql`ON CONFLICT${target} DO NOTHING`;
 
+    if (
+      typeof onConflict === "object" &&
+      !("replace" in onConflict || "replaceAllExcept" in onConflict)
+    ) {
+      const { values, increments } = updateEntries(
+        schema,
+        onConflict as UpdateAll<AnySchema>,
+        "onConflict",
+      );
+      if (conflictTarget === undefined) {
+        throw new TypeError(
+          "the conflictTarget option is required when onConflict updates fields",
+        );
+      }
+      const set = sql.splice([
+        ...values.map(([f, value]) => sql`${ident(f)} = ${value}`),
+        ...increments.map(
+          ([f, n]) =>
+            sql`${ident(f)} = ${ident(schema.source)}.${ident(f)} + ${n}`,
+        ),
+      ]);
+      return sql`ON CONFLICT${target} DO UPDATE SET ${set}`;
+    }
+
     let fields: readonly string[];
     if (onConflict === "replaceAll") fields = schema.persistedFields;
     else if ("replace" in onConflict) {
@@ -2186,20 +2220,21 @@ function bind<DB>(
     };
   }
 
-  async function updateAll(
+  /** The `set` and `inc` of `updateAll` and `onConflict`, cast and dumped. */
+  function updateEntries(
     schema: AnySchema,
     updates: UpdateAll<AnySchema>,
-    refine: (query: never) => Compilable<unknown> = (q) => q,
-  ): Promise<{ count: number; rows: object[] }> {
+    action: string,
+  ): { values: Entries; increments: Entries } {
     const { set = {}, inc = {}, ...rest } = updates;
     const unknown = Object.keys(rest);
     if (unknown.length > 0) {
       throw new TypeError(
-        `unknown update operators ${unknown.join(", ")} in updateAll; use set or inc`,
+        `unknown update operators ${unknown.join(", ")} in ${action}; use set or inc`,
       );
     }
     const values = dumpFields(
-      "updateAll",
+      action,
       schema,
       Object.entries(set).map(([field, value]) => [
         field,
@@ -2207,19 +2242,28 @@ function bind<DB>(
       ]),
     );
     const increments = dumpFields(
-      "updateAll",
+      action,
       schema,
       Object.entries(inc).map(([field, value]) => {
         if (typeof value !== "number") {
           throw new TypeError(
-            `inc of ${field} in updateAll must be a number, got: ${inspect(value)}`,
+            `inc of ${field} in ${action} must be a number, got: ${inspect(value)}`,
           );
         }
         return [field, value];
       }),
     );
     if (values.length + increments.length === 0)
-      throw new TypeError("updateAll needs at least one field to update");
+      throw new TypeError(`${action} needs at least one field to update`);
+    return { values, increments };
+  }
+
+  async function updateAll(
+    schema: AnySchema,
+    updates: UpdateAll<AnySchema>,
+    refine: (query: never) => Compilable<unknown> = (q) => q,
+  ): Promise<{ count: number; rows: object[] }> {
+    const { values, increments } = updateEntries(schema, updates, "updateAll");
 
     // biome-ignore lint/suspicious/noExplicitAny: built for any table
     const builder = (executor.db as Kysely<any>)

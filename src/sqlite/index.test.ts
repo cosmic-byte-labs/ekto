@@ -424,6 +424,22 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       await sqliteDb.exec("DELETE FROM notes;");
     });
 
+    test("onConflict set and inc update the existing row", async () => {
+      const ann = await insertUser({ age: 30 });
+      await Repo.insertOrThrow(
+        userChangeset(User.new(), { email: ann.email }),
+        {
+          onConflict: { set: { admin: true, tags: ["x"] }, inc: { age: 2 } },
+          conflictTarget: ["email"],
+        },
+      );
+      const loaded = await Repo.getOrThrow(User, ann.id);
+      assert.deepEqual(
+        [loaded.admin, loaded.tags, loaded.age],
+        [true, ["x"], 32],
+      );
+    });
+
     test("dumps the values a from(Schema) query compares with its fields", async () => {
       const { from } = queries<DB>();
       const ann = await insertUser({ admin: true });

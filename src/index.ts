@@ -146,6 +146,7 @@ export {
 } from "./query.ts";
 export {
   type Aggregate,
+  type ConflictUpdate,
   createRepo,
   type DeleteOptions,
   type InsertAllEntry,
