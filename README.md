@@ -29,13 +29,44 @@ the database, so when you read a function you can see whether it does.
 
 ## Why ekto
 
-### You can see where the database is touched
+### No hidden queries
 
-With most ORMs a record is an object connected to the database: `user.posts` may run a query,
-`user.save()` certainly does, and a loop over users can turn into a query per user without a
-line of code saying so.
+Here is a page that lists users and their posts, written with a typical ORM:
 
-In ekto a record is data. To read or write, you hand something to the Repo:
+<!-- no-check -->
+```ts
+const users = await User.findAll(); // 1 query
+
+for (const user of users) {
+  const posts = await user.posts; // 1 more query, for every user
+  render(user, posts);
+}
+```
+
+It looks fine and it works. With three users in development it runs 4 queries. With a thousand
+users in production it runs 1,001, one after another, and the page takes seconds. Nothing in
+the code changed, and no line in it says "query the database a thousand times": `user.posts`
+looks like reading a property. This is the most common performance problem in applications
+that use an ORM. It has a name, the N+1 problem, and a whole family of linters and monitoring
+tools exists to find it.
+
+In ekto you cannot write that loop. A user is a plain object, and it has no `posts` unless you
+asked for them. So you ask, once, up front:
+
+```ts
+const users = await repo.all(from(User, { preload: "posts" })); // 2 queries
+
+for (const user of users) {
+  render(user, user.posts); // an array, already there
+}
+```
+
+That is two queries, one for the users and one for the posts of all of them, and it is two
+whether there are three users or a thousand. Ask for the comments on those posts as well,
+`{ posts: "comments" }`, and it is three.
+
+The same holds everywhere. Reading a record's fields never touches the database, and neither
+does anything else that does not go through the Repo:
 
 ```ts
 const user = await repo.getOrThrow(User, 1); // a query
@@ -43,28 +74,7 @@ const posts = await repo.all(repo.assoc(user, "posts")); // a query
 user.name.toUpperCase(); // not a query, ever
 ```
 
-Associations work the same way. You say which ones you want:
-
-```ts
-const users = await repo.all(
-  from(User, { preload: { posts: "comments" } }),
-);
-users[0]?.posts[0]?.comments; // loaded, and typed
-```
-
-ekto loads them one level at a time, for all the records together. That is three statements
-here, and it stays three whether there are five users or five thousand:
-
-```sql
-SELECT … FROM users;
-SELECT … FROM posts    WHERE author_id IN (1, 2, 3, …);
-SELECT … FROM comments WHERE post_id   IN (10, 11, 12, …);
-```
-
-Compare the loop that lazy loading invites, where each `user.posts` and each `post.comments`
-is a query of its own: a hundred users with ten posts each is 1,101 queries, and nothing in
-the code looks wrong. This is the N+1 problem. In ekto it has nowhere to come from: a record
-that was not asked for its posts has no `posts` property, and TypeScript knows it.
+When you read a function, you can see whether it talks to the database.
 
 ### Bad input is a value, not an exception
 
