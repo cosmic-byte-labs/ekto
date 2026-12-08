@@ -661,6 +661,38 @@ function suite(
       }
     });
 
+    test("preload(spec) kept in a variable types the queries it is given", async () => {
+      const withNotes = preload("notes");
+      const withWriters = preload({ notes: "writer" });
+      const inline = await repo.all(
+        from(Fan)
+          .$call(preload("notes"))
+          .$call(preload({ notes: "writer" })),
+      );
+      const piped = await repo.all(
+        from(Fan).$call(withNotes).$call(withWriters),
+      );
+      const called = await repo.all(withWriters(withNotes(from(Fan))));
+      type _piped = Expect<Equal<typeof piped, typeof inline>>;
+      type _called = Expect<Equal<typeof called, typeof inline>>;
+      for (const fans of [piped, called]) {
+        const notes = fans.flatMap((fan) => fan.notes);
+        assert.ok(notes.length > 0);
+        assert.deepEqual(
+          notes.map((note) => note.writer?.id),
+          notes.map((note) => note.user_id),
+        );
+      }
+      // The spec is checked against the query it is given.
+      const withAuthor = preload("author");
+      const _wrong = () => {
+        // @ts-expect-error a fan has no author
+        from(Fan).$call(withAuthor);
+        // @ts-expect-error a fan has no author
+        withAuthor(from(Fan));
+      };
+    });
+
     test("preload() rejects what cannot preload", async () => {
       assert.throws(
         () => preload(from("q_users").selectAll() as never, "posts" as never),

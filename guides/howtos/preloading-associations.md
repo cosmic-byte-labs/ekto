@@ -164,10 +164,19 @@ users.map((user) => user.posts.map((post) => post.comments.length));
 // [[3, 0], [1], []]
 ```
 
-Two different refinements of one association cannot be merged, and throw. Write
-`preload(spec)` where it is applied, in `$call(...)`: there TypeScript knows the schema of the
-query, checks the spec against it and types the records. A `preload(spec)` kept in a variable has
-no query to be checked against, and the records of a query it is applied to are typed `any`.
+Two different refinements of one association cannot be merged, and throw.
+
+A `preload(spec)` can also be kept and given to several queries. The spec is checked against
+each query it is given, and the records are typed as before:
+
+```ts
+const withAuthor = preload("author");
+
+const posts = await repo.all(from(Post).$call(withAuthor));
+const comments = await repo.all(from(Comment).$call(withAuthor));
+posts[0]?.author?.name; // string | undefined
+// from(User).$call(withAuthor) is a type error: a user has no author
+```
 
 ## Conditions and order in the association
 

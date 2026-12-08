@@ -400,6 +400,39 @@ export type WithPreload<Q, P> =
     : never;
 
 /**
+ * A preload spec whose query is not known yet: that of a `preload(spec)`
+ * kept in a variable. It is checked when it is given a query.
+ */
+export type UncheckedPreloadSpec =
+  | string
+  | readonly UncheckedPreloadSpec[]
+  | { readonly [name: string]: unknown };
+
+/**
+ * What `preload(spec)` returns where no query is in sight, as when it is
+ * kept in a variable: a function for any `from(Schema)` query whose schema
+ * has the associations of `P`. The spec is checked against each query it
+ * is given, and the records are typed as by `preload(query, spec)`.
+ */
+export type StoredPreload<P> = <Q extends AnySelect>(
+  query: Q &
+    ([P] extends [
+      QueryPreloadSpec<
+        SchemaOfQuery<Q>,
+        DatabaseOfQuery<Q>,
+        TablesOfQuery<Q> & string
+      >,
+    ]
+      ? unknown
+      : PreloadDoesNotFit<P>),
+) => WithPreload<Q, P>;
+
+/** Why a query was not accepted by a stored `preload(spec)`. */
+export interface PreloadDoesNotFit<P> {
+  readonly "the schema of this query does not have the associations of the preload": P;
+}
+
+/**
  * Adds associations to preload to a `from(Schema)` query (Ecto's `preload`
  * in a query pipeline), as `from(Schema, { preload })` gives them at its
  * start. Use it with Kysely's `$call`, or give it the query:
@@ -417,6 +450,18 @@ export type WithPreload<Q, P> =
  *
  * The query must be one of a schema's records: `from(Schema)`, or
  * `Repo.assoc`, refined or not, with its selection kept.
+ *
+ * `preload(spec)` can be kept and given to several queries. Its spec is
+ * then checked against each query it is given:
+ *
+ * ```ts
+ * const withAuthor = preload("author");
+ * const posts = await repo.all(from(Post).$call(withAuthor));
+ * const comments = await repo.all(from(Comment).$call(withAuthor));
+ * ```
+ *
+ * A function in such a spec has no query to take the type of its
+ * parameter from: write the type, or write the `preload` where it is used.
  */
 export function preload<
   Q extends AnySelect,
@@ -427,13 +472,17 @@ export function preload<
   >,
 >(query: Q, spec: P): WithPreload<Q, P>;
 export function preload<
-  Q extends AnySelect,
-  const P extends QueryPreloadSpec<
-    SchemaOfQuery<Q>,
-    DatabaseOfQuery<Q>,
-    TablesOfQuery<Q> & string
-  >,
->(spec: P): (query: Q) => WithPreload<Q, P>;
+  const P extends [Q] extends [never]
+    ? UncheckedPreloadSpec
+    : QueryPreloadSpec<
+        SchemaOfQuery<Q>,
+        DatabaseOfQuery<Q>,
+        TablesOfQuery<Q> & string
+      >,
+  Q extends AnySelect = never,
+>(
+  spec: P,
+): [Q] extends [never] ? StoredPreload<P> : (query: Q) => WithPreload<Q, P>;
 export function preload(...args: [unknown, unknown] | [unknown]): unknown {
   if (args.length === 1) {
     const [spec] = args;
