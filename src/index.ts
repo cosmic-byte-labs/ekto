@@ -167,6 +167,7 @@ export {
   type TransactOptions,
   type UpdateAll,
   type UpdateOptions,
+  type WriteAllResult,
   type WriteResult,
 } from "./repo.ts";
 export {

@@ -473,9 +473,14 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       );
 
       const updated = await Repo.updateAll(User, { set: { age: 3 } }, (q) =>
-        q.where("admin", "=", 1).where("inserted_at", "<", after as never),
+        q
+          .where("admin", "=", 1)
+          .where("inserted_at", "<", after as never)
+          .returningAll(),
       );
       assert.equal(updated.count, 1);
+      assert.equal(updated.rows[0]?.admin, true);
+      assert.ok(updated.rows[0]?.inserted_at instanceof Date);
       const deleted = await Repo.deleteAll(User, (q) =>
         q.where("inserted_at", ">", before as never),
       );

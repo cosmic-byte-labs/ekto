@@ -42,6 +42,7 @@ import type {
   SchemaQuery,
   UpdateAll,
   UpdateOptions,
+  WriteAllResult,
 } from "./repo.ts";
 import {
   type AnySchema,
@@ -250,7 +251,7 @@ export class Multi<DB = any, C extends Changes = {}> {
     });
   }
 
-  /** Updates many rows (Ecto's `Multi.update_all/5`); the result is `{ count }`. */
+  /** Updates many rows (Ecto's `Multi.update_all/5`); the result is `{ count, rows }`, as `Repo.updateAll`'s. */
   updateAll<N extends string, S extends AnySchema>(
     name: N,
     schema: S,
@@ -259,7 +260,7 @@ export class Multi<DB = any, C extends Changes = {}> {
       query: UpdateQueryBuilder<DB, TableOf<DB, S>, TableOf<DB, S>, never>,
       changes: C,
     ) => Compilable<unknown>,
-  ): Multi<DB, Add<C, N, { readonly count: number }>> {
+  ): Multi<DB, Add<C, N, WriteAllResult<S>>> {
     return this.#add(name, {
       kind: "updateAll",
       schema,
@@ -268,7 +269,7 @@ export class Multi<DB = any, C extends Changes = {}> {
     });
   }
 
-  /** Deletes many rows (Ecto's `Multi.delete_all/4`); the result is `{ count }`. */
+  /** Deletes many rows (Ecto's `Multi.delete_all/4`); the result is `{ count, rows }`, as `Repo.deleteAll`'s. */
   deleteAll<N extends string, S extends AnySchema>(
     name: N,
     schema: S,
@@ -276,7 +277,7 @@ export class Multi<DB = any, C extends Changes = {}> {
       query: DeleteQueryBuilder<DB, TableOf<DB, S>, never>,
       changes: C,
     ) => Compilable<unknown>,
-  ): Multi<DB, Add<C, N, { readonly count: number }>> {
+  ): Multi<DB, Add<C, N, WriteAllResult<S>>> {
     return this.#add(name, {
       kind: "deleteAll",
       schema,

@@ -224,6 +224,17 @@ export interface InsertAllResult<S extends AnySchema> {
   readonly rows: Infer<S>[];
 }
 
+/** The result of `updateAll` and `deleteAll`. */
+export interface WriteAllResult<S extends AnySchema> {
+  /** The rows updated or deleted. */
+  readonly count: number;
+  /**
+   * The rows of the query's `returning` (Kysely's `returning` or
+   * `returningAll`), loaded as records; empty without it.
+   */
+  readonly rows: Infer<S>[];
+}
+
 /** The updates of `updateAll` (Ecto's `update_all` keyword list). */
 export interface UpdateAll<S extends AnySchema> {
   /** Values to set; cast and dumped through the field types. */
@@ -657,7 +668,15 @@ export interface Repo<DB = any> {
   /**
    * Updates all rows of a schema's table, or those the Kysely query
    * `refine` returns selects (Ecto's `Repo.update_all/3`). Values are cast
-   * and dumped through the field types; `updated_at` is not touched.
+   * and dumped through the field types; `updated_at` is not touched. With
+   * `returning` in the query, the rows come back as records, as with a
+   * `select` in Ecto:
+   *
+   * ```ts
+   * const { rows } = await repo.updateAll(Post, { inc: { views: 1 } }, (q) =>
+   *   q.where("id", "=", id).returningAll(),
+   * );
+   * ```
    */
   updateAll<S extends AnySchema>(
     schema: S,
@@ -670,15 +689,19 @@ export interface Repo<DB = any> {
         UpdateResult
       >,
     ) => Compilable<unknown>,
-  ): Promise<{ readonly count: number }>;
+  ): Promise<WriteAllResult<S>>;
 
-  /** Deletes all rows of a schema's table, or those `refine` selects (Ecto's `Repo.delete_all/2`). */
+  /**
+   * Deletes all rows of a schema's table, or those `refine` selects (Ecto's
+   * `Repo.delete_all/2`). With `returning` in the query, the deleted rows
+   * come back as records.
+   */
   deleteAll<S extends AnySchema>(
     schema: S,
     refine?: (
       query: DeleteQueryBuilder<DB, TableOf<DB, S>, DeleteResult>,
     ) => Compilable<unknown>,
-  ): Promise<{ readonly count: number }>;
+  ): Promise<WriteAllResult<S>>;
 
   /**
    * Runs `fn` in a transaction with `tx`, a Repo bound to it (Ecto's
@@ -2167,7 +2190,7 @@ function bind<DB>(
     schema: AnySchema,
     updates: UpdateAll<AnySchema>,
     refine: (query: never) => Compilable<unknown> = (q) => q,
-  ): Promise<{ count: number }> {
+  ): Promise<{ count: number; rows: object[] }> {
     const { set = {}, inc = {}, ...rest } = updates;
     const unknown = Object.keys(rest);
     if (unknown.length > 0) {
@@ -2213,13 +2236,23 @@ function bind<DB>(
       compileQuery(refine(builder as never), "updateAll"),
       schema.source,
     );
-    return { count: result.numAffectedRows ?? result.rows.length };
+    return writeAllResult(schema, result);
+  }
+
+  function writeAllResult(
+    schema: AnySchema,
+    result: ExecuteResult,
+  ): { count: number; rows: object[] } {
+    return {
+      count: result.numAffectedRows ?? result.rows.length,
+      rows: result.rows.map((row) => load(schema, row, loader)),
+    };
   }
 
   async function deleteAll(
     schema: AnySchema,
     refine: (query: never) => Compilable<unknown> = (q) => q,
-  ): Promise<{ count: number }> {
+  ): Promise<{ count: number; rows: object[] }> {
     // biome-ignore lint/suspicious/noExplicitAny: built for any table
     const builder = (executor.db as Kysely<any>)
       .deleteFrom(schema.source)
@@ -2228,7 +2261,7 @@ function bind<DB>(
       compileQuery(refine(builder as never), "deleteAll"),
       schema.source,
     );
-    return { count: result.numAffectedRows ?? result.rows.length };
+    return writeAllResult(schema, result);
   }
 
   // -------------------------------------------------------------------------

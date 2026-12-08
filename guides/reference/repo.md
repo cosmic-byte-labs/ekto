@@ -62,5 +62,17 @@ await repo.deleteAll(User, (q) =>
 );
 ```
 
+Each returns `{ count, rows }`. `rows` holds the records `insertAll` reads back with its
+`returning` option, and those of a `returning` in the `updateAll` or `deleteAll` query, as with a
+`select` in Ecto:
+
+```ts
+const { rows } = await repo.updateAll(
+  User,
+  { set: { name: null } },
+  (q) => q.where("id", "=", 1).returningAll(),
+);
+```
+
 Upserts use `onConflict` (`"raise"`, `"nothing"`, `"replaceAll"`, `{ replace: [...] }` or
 `{ replaceAllExcept: [...] }`) with `conflictTarget`, on `insert` and `insertAll`.

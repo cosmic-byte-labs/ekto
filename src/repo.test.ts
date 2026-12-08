@@ -1063,7 +1063,7 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
         { set: { name: "x", age: "31" }, inc: { lock_version: 2 } },
         (q) => q.where("age", "<", 30),
       );
-      assert.deepEqual(result, { count: 1 });
+      assert.deepEqual(result, { count: 1, rows: [] });
       const ann = await Repo.getOrThrow(User, 1);
       assert.deepEqual([ann.name, ann.age, ann.lock_version], ["x", 31, 3]);
       assert.equal((await Repo.getOrThrow(User, 2)).name, null);
@@ -1102,9 +1102,29 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       await insertUser({ email: "cid@example.com", age: 50 });
       assert.deepEqual(
         await Repo.deleteAll(User, (q) => q.where("age", ">", 45)),
-        { count: 1 },
+        { count: 1, rows: [] },
       );
-      assert.deepEqual(await Repo.deleteAll(User), { count: 2 });
+      assert.deepEqual(await Repo.deleteAll(User), { count: 2, rows: [] });
+    });
+
+    test("updateAll and deleteAll load the rows of returning, as Ecto's select", async () => {
+      const ann = await insertUser({ age: 20 });
+      await insertUser({ email: "bob@example.com", age: 40 });
+      const updated = await Repo.updateAll(User, { inc: { age: 1 } }, (q) =>
+        q.where("id", "=", String(ann.id)).returningAll(),
+      );
+      type _rows = Expect<Equal<typeof updated.rows, Infer<typeof User>[]>>;
+      assert.equal(updated.count, 1);
+      assert.equal(updated.rows[0]?.age, 21);
+      assert.deepEqual(updated.rows[0]?.inserted_at, ann.inserted_at);
+      assert.equal(getMeta(updated.rows[0] ?? {})?.state, "loaded");
+      const deleted = await Repo.deleteAll(User, (q) =>
+        q.where("age", ">", 30).returning(["id", "email"]),
+      );
+      assert.deepEqual(
+        deleted.rows.map((u) => u.email),
+        ["bob@example.com"],
+      );
     });
   });
 
@@ -1373,8 +1393,8 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       assert.equal(value.post.user_id, value.user.id);
       assert.equal(value.count, 43);
       assert.equal(value.more.count, 2);
-      assert.deepEqual(value.touched, { count: 2 });
-      assert.deepEqual(value.deleted, { count: 1 });
+      assert.deepEqual(value.touched, { count: 2, rows: [] });
+      assert.deepEqual(value.deleted, { count: 1, rows: [] });
       assert.deepEqual(
         (await Repo.all(Post)).map((p) => p.title),
         ["t", "t"],
