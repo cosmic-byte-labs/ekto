@@ -156,6 +156,11 @@ const Post = schema("posts", {
   user_id: t.integer(),
 });
 
+const Note = schema("notes", {
+  id: t.uuid({ primaryKey: true, autogenerate: true }),
+  body: t.string(),
+});
+
 // As ecto_sqlite3 migrations would create them.
 const DDL = `
   PRAGMA foreign_keys = ON;
@@ -179,9 +184,10 @@ const DDL = `
     title TEXT NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users (id)
   );
+  CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL);
 `;
 
-type DB = KyselyDB<[typeof User, typeof Post]>;
+type DB = KyselyDB<[typeof User, typeof Post, typeof Note]>;
 
 const userChangeset = (
   data: Infer<typeof User> | New<typeof User>,
@@ -402,6 +408,20 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
         { onConflict: "nothing", conflictTarget: ["email"] },
       );
       assert.equal(count, 0);
+    });
+
+    test("insertAll generates the primary keys ekto generates, as Ecto", async () => {
+      const given = "6b1f0f8c-0b8f-4c4e-9d50-6f1a3cbe7a2e";
+      const { rows } = await Repo.insertAll(
+        Note,
+        [{ body: "a" }, { body: "b" }, { id: given, body: "c" }],
+        { returning: true },
+      );
+      const [a, b, c] = rows;
+      assert.match(a?.id ?? "", /^[0-9a-f-]{36}$/);
+      assert.notEqual(a?.id, b?.id);
+      assert.equal(c?.id, given);
+      await sqliteDb.exec("DELETE FROM notes;");
     });
 
     test("dumps the values a from(Schema) query compares with its fields", async () => {

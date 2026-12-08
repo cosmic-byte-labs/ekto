@@ -643,8 +643,9 @@ export interface Repo<DB = any> {
 
   /**
    * Inserts many rows in one query (Ecto's `Repo.insert_all/3`). Values are
-   * dumped through the field types but not cast or validated, and nothing
-   * is generated (no timestamps). Constraint violations are thrown as
+   * dumped through the field types but not cast or validated. Only a
+   * primary key declared with `autogenerate` is generated for a row that
+   * leaves it out, not timestamps. Constraint violations are thrown as
    * `ConstraintError`.
    */
   insertAll<S extends AnySchema>(
@@ -2131,15 +2132,21 @@ function bind<DB>(
     const onConflict = onConflictSql(schema, options);
     if (entries.length === 0) return { count: 0, rows: [] };
 
-    const dumped = entries.map((entry) =>
-      Object.fromEntries(
-        dumpFields(
-          "insertAll",
-          schema,
-          Object.entries(entry).filter(([, value]) => value !== undefined),
-        ),
-      ),
+    // As Ecto's insert_all, only a primary key ekto generates is filled in.
+    const keys = schema.primaryKey.filter((field) =>
+      schema.autogenerateFields.includes(field),
     );
+    const dumped = entries.map((entry) => {
+      const given = Object.entries(entry).filter(
+        ([, value]) => value !== undefined,
+      );
+      for (const field of keys) {
+        if (entry[field] !== undefined) continue;
+        const { options } = schema.fields[field] as AnyField;
+        given.push([field, (options.autogenerate as () => unknown)()]);
+      }
+      return Object.fromEntries(dumpFields("insertAll", schema, given));
+    });
     const header = [...new Set(dumped.flatMap((row) => Object.keys(row)))];
     const rows = dumped.map((row) =>
       header.map((field) => (Object.hasOwn(row, field) ? row[field] : DEFAULT)),

@@ -40,8 +40,9 @@ const created = await repo.insertOrThrow(changeset(User.new(), params));
 Unexpected failures, such as a stale entry, a constraint the changeset did not declare
 (`ConstraintError`) or a lost connection, are thrown.
 
-Bulk writes skip changesets: values are dumped through the field types, but not validated, and
-nothing is generated (no timestamps).
+Bulk writes skip changesets: values are dumped through the field types, but not validated. As in
+Ecto, `insertAll` generates only a primary key declared with `autogenerate` (such as
+`t.uuid({ primaryKey: true, autogenerate: true })`) that a row leaves out: no timestamps.
 
 ```ts
 const now = new Date();
