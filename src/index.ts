@@ -14,6 +14,7 @@ export type {
   MigrationLockStrategy,
   QueryEvent,
   TableDescription,
+  TransactionMode,
 } from "./adapter.ts";
 export {
   type Association,
@@ -161,6 +162,7 @@ export {
   type ResultOf,
   type RowOf,
   type SchemaQuery,
+  type TransactOptions,
   type UpdateAll,
   type UpdateOptions,
   type WriteResult,

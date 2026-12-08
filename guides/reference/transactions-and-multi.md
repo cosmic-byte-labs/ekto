@@ -56,3 +56,42 @@ if (result.ok) {
 
 A Multi also has `update`, `delete`, `insertOrUpdate`, `insertAll`, `updateAll`, `deleteAll`,
 `all`, `one`, `exists`, `put`, `error`, `merge`, `append` and `prepend`.
+
+## Transaction modes on SQLite
+
+SQLite has one writer at a time. A transaction begins `deferred` by default: it takes no lock
+until its first statement, and the write lock only when it first writes. When two such
+transactions read and then write, the second to write holds a view of the database that is out of
+date, so SQLite refuses its write with `SQLITE_BUSY` at once, whatever the `busyTimeout`.
+
+`{ mode: "immediate" }` takes the write lock when the transaction begins, waiting up to
+`busyTimeout` for it. Transactions that check something and then write then run one after the
+other, and each sees what the one before it wrote:
+
+```ts
+const result = await repo.transact(
+  async (tx) => {
+    const taken = await tx.aggregate(Seat, "count");
+    if (taken >= room.seats)
+      return { ok: false, error: "full" } as const;
+    return tx.insert(seatChangeset(Seat.new(), params));
+  },
+  { mode: "immediate" },
+);
+```
+
+Use it for transactions that write; a transaction that only reads is better left `deferred`, where
+it does not wait for writers or make them wait. `repo.transact(multi, { mode })` takes the mode as
+well.
+
+`transactionMode: "immediate"` in the Repo's configuration makes it the default, also for
+transactions started on `repo.kysely` and for migrations; `{ mode: "deferred" }` then opts one
+transaction out.
+
+A transaction inside another is a savepoint and has the outer one's mode. Asking for `immediate`
+inside a `deferred` transaction throws, as the outer transaction has begun and can no longer take
+the lock first: give the mode to the outermost `transact`. In the
+[test sandbox](../testing/testing-with-ekto.md), where every transaction of the code under test is
+a savepoint, the mode is accepted and changes nothing.
+
+PostgreSQL has no such modes and ignores the option, so the same code runs on both.

@@ -16,10 +16,13 @@ import {
   SqliteQueryCompiler,
 } from "kysely";
 import type { Database as Sqlite3Database } from "sqlite3";
-import type {
-  Adapter,
-  ConnectionOptions,
-  ConstraintViolation,
+import {
+  type Adapter,
+  type ConnectionOptions,
+  type ConstraintViolation,
+  checkTransactionMode,
+  requestedTransactionMode,
+  type TransactionMode,
 } from "../adapter.ts";
 import type { DriverValue, KyselyTables } from "../kysely.ts";
 import type { AnySchema } from "../schema.ts";
@@ -305,8 +308,11 @@ class SqliteHandleDriver implements Driver {
   #db: SqliteHandle | undefined;
   #connection: SqliteConnection | undefined;
 
-  constructor(open: () => Promise<SqliteHandle>) {
+  readonly #mode: TransactionMode;
+
+  constructor(open: () => Promise<SqliteHandle>, mode: TransactionMode) {
     this.#open = open;
+    this.#mode = mode;
   }
 
   async init(): Promise<void> {
@@ -321,7 +327,12 @@ class SqliteHandleDriver implements Driver {
   }
 
   async beginTransaction(connection: DatabaseConnection): Promise<void> {
-    await connection.executeQuery(CompiledQuery.raw("begin"));
+    // The mode Repo.transact asked for, or the Repo's default, which is
+    // also that of transactions started on its Kysely instance.
+    const mode = requestedTransactionMode.getStore() ?? this.#mode;
+    await connection.executeQuery(
+      CompiledQuery.raw(mode === "immediate" ? "begin immediate" : "begin"),
+    );
   }
 
   async commitTransaction(connection: DatabaseConnection): Promise<void> {
@@ -391,7 +402,9 @@ function connector(driver: SqliteDriverName) {
       journalMode = "wal",
       busyTimeout = 2000,
       foreignKeys = true,
+      transactionMode = "deferred",
     } = options;
+    checkTransactionMode(transactionMode);
     if (database === undefined)
       throw new TypeError(
         'No SQLite database path specified. Give the Repo a database: createRepo({ adapter: sqlite(), database: "path/to/database.db" })',
@@ -415,7 +428,7 @@ function connector(driver: SqliteDriverName) {
     };
     return {
       // One database per driver, so per pooled connection.
-      createDriver: () => new SqliteHandleDriver(open),
+      createDriver: () => new SqliteHandleDriver(open, transactionMode),
       createQueryCompiler: () => new SqliteQueryCompiler(),
       createAdapter: () => new SqliteAdapter(),
       createIntrospector: (db) => new SqliteIntrospector(db),
@@ -449,6 +462,10 @@ function connector(driver: SqliteDriverName) {
  * Values are stored as ecto_sqlite3 stores them: booleans as 0 and 1,
  * maps and arrays as JSON text, date-times as ISO 8601 text in UTC.
  *
+ * Transactions begin `deferred` unless the Repo's `transactionMode` or
+ * `repo.transact(fn, { mode: "immediate" })` says otherwise; see
+ * {@link TransactionMode}.
+ *
  * Unique violations are matched by the index name Ecto's conventions give
  * the reported columns (`users_email_index`); foreign key violations carry
  * no name and are always thrown.
@@ -467,6 +484,7 @@ export function sqlite(options: SqliteOptions = {}): Adapter {
     // drivers bundle.
     maxParameters: 32766,
     connect: connector(driver),
+    transactionModes: true,
     load: loadValue,
     dump: dumpValue,
     toConstraints,

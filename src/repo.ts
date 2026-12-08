@@ -36,9 +36,11 @@ import {
   type Adapter,
   type ConnectionOptions,
   type ConstraintViolation,
+  checkTransactionMode,
   type ExecuteResult,
   Executor,
   type QueryEvent,
+  type TransactionMode,
 } from "./adapter.ts";
 import type {
   AssociationName,
@@ -323,6 +325,17 @@ export interface QueryResult<R> {
   readonly rows: R[];
   /** The number of rows returned, or of rows a write affected. */
   readonly count: number;
+}
+
+/** Options of `Repo.transact`. */
+export interface TransactOptions {
+  /**
+   * How the transaction begins on SQLite, instead of the Repo's
+   * `transactionMode`. Other databases ignore it. A transaction inside
+   * another is a savepoint and has the outer one's mode: asking for
+   * `immediate` inside a `deferred` transaction throws.
+   */
+  readonly mode?: TransactionMode;
 }
 
 /**
@@ -632,12 +645,26 @@ export interface Repo<DB = any> {
    *
    * Given a Multi, runs its operations in order and returns their results,
    * or the failed step, its error and the changes before it.
+   *
+   * On SQLite, `{ mode: "immediate" }` takes the write lock when the
+   * transaction begins, which a transaction that reads and then writes
+   * what it read wants ({@link TransactionMode}):
+   *
+   * ```ts
+   * await repo.transact(async (tx) => {
+   *   const taken = await tx.aggregate(Seat, "count");
+   *   if (taken >= 10) return { ok: false, error: "full" };
+   *   return tx.insert(seat);
+   * }, { mode: "immediate" });
+   * ```
    */
   transact<C extends Record<string, unknown>>(
     multi: Multi<DB, C>,
+    options?: TransactOptions,
   ): Promise<MultiResult<C>>;
   transact<R extends { readonly ok: boolean }>(
     fn: (tx: Repo<DB>) => Promise<R>,
+    options?: TransactOptions,
   ): Promise<R>;
 
   /**
@@ -770,6 +797,9 @@ export function createRepo<DB>(options: RepoConfig): Repo<DB> {
   const executor = new Executor(db, {
     config,
     onQuery: config.onQuery,
+    transactionMode: config.adapter.transactionModes
+      ? (config.transactionMode ?? "deferred")
+      : undefined,
     stop: async () => {
       // Kysely destroys no driver it never connected, so the pool is
       // stopped here too.
@@ -2036,8 +2066,13 @@ function bind<DB>(
   // Transactions and Multi
   // -------------------------------------------------------------------------
 
-  async function transact(input: unknown): Promise<unknown> {
-    if (input instanceof Multi) return transactMulti(input);
+  async function transact(
+    input: unknown,
+    options: TransactOptions = {},
+  ): Promise<unknown> {
+    const { mode } = options;
+    if (mode !== undefined) checkTransactionMode(mode);
+    if (input instanceof Multi) return transactMulti(input, mode);
     if (typeof input !== "function") {
       throw new TypeError(
         `Repo.transact expects a function or a Multi, got: ${inspect(input)}`,
@@ -2055,11 +2090,13 @@ function bind<DB>(
         return result;
       },
       (result) => result.ok,
+      mode,
     );
   }
 
   async function transactMulti(
     multi: Multi,
+    mode: TransactionMode | undefined,
   ): Promise<MultiResult<Record<string, unknown>>> {
     const operations = multi.toList();
     const invalid = invalidChangeset(operations);
@@ -2067,6 +2104,7 @@ function bind<DB>(
     return executor.transaction(
       (child) => runOperations(bind(adapter, child).repo, operations, {}),
       (result) => result.ok,
+      mode,
     );
   }
 

@@ -30,8 +30,12 @@ const repo = createRepo<DB>({
   journalMode: "wal", // the default
   busyTimeout: 2000, // ms, the default
   foreignKeys: true, // the default
+  transactionMode: "deferred", // the default; or "immediate"
 });
 ```
+
+`transactionMode` is how a transaction begins when `repo.transact` names no mode; see
+[transaction modes on SQLite](transactions-and-multi.md#transaction-modes-on-sqlite).
 
 The SQLite pool has five connections by default. node-sqlite3 runs queries on libuv's thread pool,
 so a connection waiting up to `busyTimeout` for another's write lock does not block the event loop.

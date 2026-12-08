@@ -9,6 +9,7 @@
  * represents values (Ecto's adapter `loaders/2` and `dumpers/2`).
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ConnectionOptions as TlsOptions } from "node:tls";
 import {
   CompiledQuery,
@@ -58,7 +59,40 @@ export interface ConnectionOptions {
   readonly busyTimeout?: number;
   /** SQLite's `foreign_keys` (default on). */
   readonly foreignKeys?: boolean;
+  /**
+   * How SQLite begins a transaction that names no mode (ecto_sqlite3's
+   * `default_transaction_mode`; default `deferred`). See
+   * {@link TransactionMode}.
+   */
+  readonly transactionMode?: TransactionMode;
 }
+
+/**
+ * How SQLite begins a transaction. `deferred` takes no lock until the
+ * first statement, and the write lock only at the first write: of two
+ * such transactions that read and then write, the second to write fails
+ * with `SQLITE_BUSY` at once, as what it read is out of date.
+ * `immediate` takes the write lock at the start, waiting up to
+ * `busyTimeout` for it, so transactions that read and then write run one
+ * after the other. Other databases have no such modes and ignore it.
+ */
+export type TransactionMode = "deferred" | "immediate";
+
+/** Throws unless `mode` is a transaction mode. */
+export function checkTransactionMode(mode: unknown): void {
+  if (mode !== "deferred" && mode !== "immediate")
+    throw new TypeError(
+      `unknown transaction mode ${JSON.stringify(mode)}, expected "deferred" or "immediate"`,
+    );
+}
+
+/**
+ * The mode asked of the transaction being started in this async context.
+ * Kysely's transaction settings have no place for it, so the SQLite
+ * driver reads it here.
+ */
+export const requestedTransactionMode =
+  new AsyncLocalStorage<TransactionMode>();
 
 /** What an adapter knows of the Repo it runs a migration lock for (Ecto's adapter meta). */
 export interface AdapterMeta {
@@ -108,6 +142,12 @@ export interface Adapter {
    * as they are, as Exqlite's ping does.
    */
   ping?(connection: DatabaseConnection): Promise<void>;
+  /**
+   * Whether the driver begins transactions in the mode asked for, which
+   * it reads from `requestedTransactionMode` (SQLite). Without it, the
+   * mode given to `Repo.transact` is ignored.
+   */
+  readonly transactionModes?: boolean;
   /**
    * Converts a value the driver returned into what the type loads (Ecto's
    * adapter loaders), e.g. a PostgreSQL `int8` string into a number. Never
@@ -246,6 +286,11 @@ export interface ExecutorContext {
   /** The Repo's configuration, with its pool size. */
   readonly config: { readonly poolSize: number };
   readonly onQuery: ((event: QueryEvent) => void) | undefined;
+  /**
+   * The mode of a transaction that names none, for adapters with
+   * `transactionModes`.
+   */
+  readonly transactionMode?: TransactionMode | undefined;
   /** Closes the Repo's connections. */
   readonly stop: () => Promise<void>;
 }
@@ -267,12 +312,30 @@ export class Executor<DB = unknown> {
    * whose transaction is invisible to the code under test.
    */
   readonly #base: number;
+  readonly #mode: TransactionMode | undefined;
 
-  constructor(db: Kysely<DB>, context: ExecutorContext, depth = 0, base = 0) {
+  constructor(
+    db: Kysely<DB>,
+    context: ExecutorContext,
+    depth = 0,
+    base = 0,
+    mode: TransactionMode | undefined = undefined,
+  ) {
     this.db = db;
     this.context = context;
     this.#depth = depth;
     this.#base = base;
+    this.#mode = mode;
+  }
+
+  /**
+   * The mode of the transaction this executor is in, for adapters with
+   * `transactionModes`. In the test sandbox it is the mode the code under
+   * test asked for: the sandbox's own transaction is the only one on its
+   * connection.
+   */
+  get transactionMode(): TransactionMode | undefined {
+    return this.inTransaction ? this.#mode : undefined;
   }
 
   get inTransaction(): boolean {
@@ -284,27 +347,45 @@ export class Executor<DB = unknown> {
    * one, and returns an executor on it with the function that ends it:
    * `end(true)` commits (or releases the savepoint), `end(false)` rolls
    * back. With `sandbox`, the new executor reports no transaction, as code
-   * in Ecto's SQL sandbox sees none.
+   * in Ecto's SQL sandbox sees none. `mode` is how a new transaction
+   * begins on SQLite; a savepoint has the mode of its transaction, so
+   * asking for `immediate` in a `deferred` one throws.
    */
   async begin(
     sandbox = false,
+    mode: TransactionMode | undefined = undefined,
   ): Promise<{ executor: Executor<DB>; end: (ok: boolean) => Promise<void> }> {
     const depth = this.#depth + 1;
     const base = sandbox ? depth : this.#base;
+    const fallback = this.context.transactionMode;
     if (this.#depth === 0) {
-      const trx = await this.db.startTransaction().execute();
+      const start = () => this.db.startTransaction().execute();
+      const asked = fallback === undefined ? undefined : (mode ?? fallback);
+      const trx = await (asked === undefined
+        ? start()
+        : requestedTransactionMode.run(asked, start));
       return {
-        executor: new Executor(trx, this.context, depth, base),
+        executor: new Executor(trx, this.context, depth, base, asked),
         end: async (ok) => {
           await (ok ? trx.commit() : trx.rollback()).execute();
         },
       };
     }
+    let inherited = this.#mode;
+    if (fallback !== undefined) {
+      if (!this.inTransaction) inherited = mode ?? fallback;
+      else if (mode === "immediate" && inherited !== "immediate")
+        throw new Error(
+          'cannot start an "immediate" transaction inside a "deferred" one: ' +
+            "the outer transaction has begun and cannot take the write lock " +
+            'now. Give { mode: "immediate" } to the outermost Repo.transact',
+        );
+    }
     const name = `ekto_savepoint_${depth}`;
     const trx = this.db as ControlledTransaction<DB>;
     const savepoint = await trx.savepoint(name).execute();
     return {
-      executor: new Executor(savepoint, this.context, depth, base),
+      executor: new Executor(savepoint, this.context, depth, base, inherited),
       end: async (ok) => {
         await (ok
           ? savepoint.releaseSavepoint(name)
@@ -360,8 +441,9 @@ export class Executor<DB = unknown> {
   async transaction<T>(
     fn: (executor: Executor<DB>) => Promise<T>,
     commit: (result: T) => boolean,
+    mode: TransactionMode | undefined = undefined,
   ): Promise<T> {
-    const { executor, end: done } = await this.begin();
+    const { executor, end: done } = await this.begin(false, mode);
     let result: T;
     try {
       result = await fn(executor);

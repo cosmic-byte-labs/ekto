@@ -1058,6 +1058,23 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       );
     });
 
+    test("takes a transaction mode, which only SQLite has", async () => {
+      for (const mode of ["deferred", "immediate"] as const) {
+        const result = await Repo.transact(
+          async (tx) => tx.transact(async () => ({ ok: true }), { mode }),
+          { mode },
+        );
+        assert.ok(result.ok);
+        assert.ok((await Repo.transact(Multi.new<DB>(), { mode })).ok);
+      }
+      await assert.rejects(
+        Repo.transact(async () => ({ ok: true }), {
+          mode: "exclusive" as "immediate",
+        }),
+        /unknown transaction mode "exclusive"/,
+      );
+    });
+
     test("rolls back an error result and returns it", async () => {
       const result = await Repo.transact(async (tx) => {
         await tx.insertOrThrow(
