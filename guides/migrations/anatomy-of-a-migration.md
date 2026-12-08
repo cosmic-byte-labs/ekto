@@ -268,6 +268,23 @@ meant to run first on rollback goes last.
 > Be aware that with `disableDdlTransaction: true` there is no transaction for these commands to
 > run first in.
 
+### Migrations that differ by database
+
+`m.adapter` is the name of the adapter the migration runs on, as `repo().__adapter__()` is in Ecto.
+A migration that runs on both PostgreSQL and SQLite can branch on it:
+
+```ts
+export default migration({
+  change(m) {
+    if (m.adapter === "postgres")
+      m.execute(
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm",
+        "DROP EXTENSION pg_trgm",
+      );
+  },
+});
+```
+
 ## Safeguards in the database
 
 It's a good idea to add safeguards so no developer on the team accidentally locks up the database

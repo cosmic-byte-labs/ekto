@@ -387,6 +387,13 @@ export interface DropOptions {
 export interface MigrationContext {
   /** `"up"` when migrating, `"down"` when rolling back. */
   readonly direction: "up" | "down";
+  /**
+   * The name of the adapter of the Repo the migration runs on, such as
+   * `"postgres"` or `"sqlite"` (Ecto's `repo().__adapter__()`), for a
+   * migration that differs by database. `undefined` when it is not run by
+   * a migrator.
+   */
+  readonly adapter: string | undefined;
   /** Creates a table with its primary key and the columns `fn` adds. */
   create(table: Table, fn?: (t: TableBuilder) => void): void;
   create(object: Index | Constraint): void;
@@ -458,6 +465,7 @@ function tableBuilder(inCreate: boolean): {
 export function record(
   direction: "up" | "down",
   fn: (m: MigrationContext) => void,
+  adapter?: string,
 ): Command[] {
   const commands: Command[] = [];
   const createTable = (
@@ -471,6 +479,7 @@ export function record(
   };
   const context: MigrationContext = {
     direction,
+    adapter,
     create(object: Table | Index | Constraint, fn?: (t: TableBuilder) => void) {
       if (object.kind === "table") createTable("create", object, fn);
       else commands.push({ command: "create", object });
@@ -693,10 +702,10 @@ export interface Migration {
   readonly [MIGRATION]: true;
   readonly disableDdlTransaction: boolean;
   readonly disableMigrationLock: boolean;
-  /** The commands to run when migrating. */
-  up(): Command[];
+  /** The commands to run when migrating, on the adapter named `adapter`. */
+  up(adapter?: string): Command[];
   /** The commands to run when rolling back, or `undefined` when irreversible. */
-  readonly down: (() => Command[]) | undefined;
+  readonly down: ((adapter?: string) => Command[]) | undefined;
 }
 
 /** Thrown when a migration cannot be rolled back (Ecto.MigrationError). */
@@ -736,9 +745,9 @@ export function migration(definition: MigrationDefinition): Migration {
     const { change } = definition;
     return Object.freeze({
       ...runOptions,
-      up: () => record("up", change),
-      down: () =>
-        record("down", change)
+      up: (adapter?: string) => record("up", change, adapter),
+      down: (adapter?: string) =>
+        record("down", change, adapter)
           .reverse()
           .map((command) => {
             const reversed = reverse(command);
@@ -754,8 +763,8 @@ export function migration(definition: MigrationDefinition): Migration {
   const { up, down } = definition;
   return Object.freeze({
     ...runOptions,
-    up: () => record("up", up),
-    down: down && (() => record("down", down)),
+    up: (adapter?: string) => record("up", up, adapter),
+    down: down && ((adapter?: string) => record("down", down, adapter)),
   });
 }
 

@@ -242,12 +242,12 @@ export function createMigrator(options: MigratorOptions): EktoMigrator {
   const execute = async (entry: Entry, direction: "up" | "down") => {
     try {
       let commands: Command[];
-      if (direction === "up") commands = entry.migration.up();
+      if (direction === "up") commands = entry.migration.up(adapter.name);
       else if (entry.migration.down === undefined)
         throw new MigrationError(
           "it defines up but no down, so it cannot be rolled back",
         );
-      else commands = entry.migration.down();
+      else commands = entry.migration.down(adapter.name);
       warnConcurrentIndexes(entry, commands);
       // biome-ignore lint/suspicious/noExplicitAny: any database
       const body = async (q: Kysely<any>) => {

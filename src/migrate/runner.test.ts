@@ -202,6 +202,20 @@ function suite(connect: () => Repo) {
     await sql.raw(`DROP TABLE "mig_failed"`).execute(db);
   });
 
+  test("tells a migration the adapter it runs on", async () => {
+    const seen: unknown[] = [];
+    const m = migrator({
+      "20260101000000_adapter": migration({
+        change(m) {
+          seen.push(m.adapter);
+        },
+      }),
+    });
+    await m.migrate();
+    await m.rollback();
+    assert.deepEqual(seen, [repo.adapter.name, repo.adapter.name]);
+  });
+
   test("refuses to roll back what cannot be", async () => {
     const irreversible = {
       "20260101000000_irreversible": migration({
