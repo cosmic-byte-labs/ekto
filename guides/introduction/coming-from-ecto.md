@@ -1,0 +1,30 @@
+---
+
+title: Coming from Ecto
+group: Introduction
+---
+
+# Coming from Ecto
+
+ekto is inspired by Elixir's [Ecto](https://hexdocs.pm/ecto) and not affiliated with it. Most names
+map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, value }`, `insert!` is
+`insertOrThrow`). Where ekto differs:
+
+- Queries are Kysely builders, not `Ecto.Query`. `from p in Post` is `from(Post)`,
+  `select_merge` is a `select` on it of the schema's fields, `Repo.to_sql` is `repo.toSql`, and
+  `Ecto.assoc` is `repo.assoc`, on the Repo because it converts the keys for its database, and
+  `join: c in assoc(p, :comments)` is `joinAssoc("comments", { as: "c" })`.
+- `preload: [...]` in a query is `from(Post, { preload: [...] })` or
+  `query.$call(preload([...]))`, and `Repo.preload` is `repo.preload`. Preloads run one query per
+  association; a function as a preload, `preload: [posts: &load_posts/1]`, is
+  `customPreload(loadPosts)`. A join preload, `preload: [author: a]` of a joined binding, is
+  `preload({ author: joined("a") })`; `autoJoin()` adds the join itself.
+- `has_many :comments, through: [:posts, :comments]` is
+  `hasMany(() => Comment, { through: ["posts", "comments"] })`: the related schema is given, and
+  it is preloaded but not joined.
+- Field options are an object: `field :name, :string, default: "x"` is
+  `name: t.string({ default: "x" })`.
+- Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.
+- `belongsTo` does not define the foreign key field.
+- Field names are column names; there is no `:source` renaming and no schema prefixes yet.
+- The sandbox is tied to a test or an async context instead of a process.

@@ -12,6 +12,11 @@ sandbox of `ekto/testing`, which runs each test in a transaction that is rolled 
 ends. This guide follows Ecto's [Testing with Ecto](https://hexdocs.pm/ecto/testing-with-ecto.html)
 and uses Node's built-in test runner, `node:test`.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../.github/assets/sandbox-dark.svg">
+  <img alt="Each test runs in a transaction that is rolled back, so the users table is empty again after every test" src="../../.github/assets/sandbox-light.svg">
+</picture>
+
 Tests use a database of their own. As ekto's repo is configured in code, choose the database from
 the environment where the repo is created, in `src/repo.ts`:
 
