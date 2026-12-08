@@ -195,31 +195,32 @@ describe("a Repo's pool", () => {
       adapter: sqlite(),
       database: join(dir, "defaults.db"),
     });
-    assert.equal(repo.config.poolSize, 5, "ecto_sqlite3's");
+    assert.equal(repo.config.poolSize, 1);
     assert.equal(repo.config.queueTarget, 50);
     assert.equal(repo.config.queueInterval, 2000);
     assert.equal(repo.config.idleInterval, 1000);
-    assert.equal(repo.config.idleLimit, 5);
+    assert.equal(repo.config.idleLimit, 1);
     assert.equal(repo.config.maxLifetime, undefined);
     await repo.stop();
   });
 
-  test("an in-memory SQLite database needs a pool of one", () => {
+  test("an in-memory SQLite database needs a pool of one", async () => {
     assert.throws(
-      () => createRepo({ adapter: sqlite(), database: ":memory:" }),
+      () =>
+        createRepo({ adapter: sqlite(), database: ":memory:", poolSize: 2 }),
       /In memory databases must have a poolSize of 1/,
     );
+    await createRepo({ adapter: sqlite(), database: ":memory:" }).stop();
   });
 
   test("SQLite needs a database", () => {
     assert.throws(() => createRepo({ adapter: sqlite() }), TypeError);
   });
 
-  test("a pool of one serializes transactions", async () => {
+  test("a Repo on SQLite runs its transactions one after the other", async () => {
     const repo = createRepo({
       adapter: sqlite(),
       database: join(dir, "serial.db"),
-      poolSize: 1,
     });
     await sql`CREATE TABLE log (n INTEGER)`.execute(repo.kysely);
     const run = (n: number) =>
@@ -239,26 +240,28 @@ describe("a Repo's pool", () => {
     await repo.stop();
   });
 
-  test("SQLite connections wait for the write lock without blocking the others", async () => {
-    const repo = createRepo({
-      adapter: sqlite(),
-      database: join(dir, "concurrent.db"),
-    });
+  test("Repos on one SQLite file wait for the write lock without blocking each other", async () => {
+    const repos = [1, 2, 3].map(() =>
+      createRepo({ adapter: sqlite(), database: join(dir, "concurrent.db") }),
+    );
+    const repo = repos[0] as (typeof repos)[number];
     await sql`CREATE TABLE log (n INTEGER)`.execute(repo.kysely);
     const run = (n: number) =>
-      repo.kysely.transaction().execute(async (trx) => {
-        await sql`INSERT INTO log (n) VALUES (${n})`.execute(trx);
-        await sleep(20);
-        await sql`INSERT INTO log (n) VALUES (${n})`.execute(trx);
-      });
+      (repos[n - 1] as typeof repo).kysely
+        .transaction()
+        .execute(async (trx) => {
+          await sql`INSERT INTO log (n) VALUES (${n})`.execute(trx);
+          await sleep(20);
+          await sql`INSERT INTO log (n) VALUES (${n})`.execute(trx);
+        });
     // The second waits up to busyTimeout on its first insert while the
-    // first, on another connection, finishes.
+    // first, on another Repo's connection, finishes.
     await Promise.all([run(1), run(2), run(3)]);
     const { rows } = await sql<{
       n: number;
     }>`SELECT n FROM log ORDER BY rowid`.execute(repo.kysely);
     assert.deepEqual(rows.map((r) => r.n).sort(), [1, 1, 2, 2, 3, 3]);
-    await repo.stop();
+    for (const each of repos) await each.stop();
   });
 
   test("a stopped Repo runs no queries", async () => {

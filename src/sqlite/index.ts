@@ -444,20 +444,19 @@ function connector(driver: SqliteDriverName) {
  * const repo = createRepo<DB>({ adapter: sqlite(), database: "app.db" });
  * ```
  *
- * The pool has 5 connections unless `poolSize` says otherwise, as
- * ecto_sqlite3's. node-sqlite3 runs queries on libuv's thread pool, as
- * Exqlite runs them on dirty schedulers, so a connection waiting
- * `busyTimeout` for another's write lock does not block the event loop.
- * `":memory:"` databases must have a pool of one, as each connection would
- * open its own.
+ * A Repo on SQLite has one connection, as Kysely gives out one SQLite
+ * connection at a time: its queries run one after the other, a
+ * transaction makes the others wait until it ends, and two transactions
+ * of one Repo never overlap. A larger `poolSize` adds nothing.
+ * node-sqlite3 runs queries on libuv's thread pool, as Exqlite runs them
+ * on dirty schedulers, so a query waiting `busyTimeout` for the write lock
+ * of another process does not block the event loop.
  *
  * `sqlite({ driver: "node:sqlite" })` connects with Node's built-in
  * `node:sqlite` instead, which needs no package (earlier Node 24 releases
  * print that it is experimental). It runs each query on the event loop's thread: a long
  * query, or a wait of up to `busyTimeout` for a write lock another process
- * holds, stops everything else meanwhile. Its pool has one connection, as
- * with more, one waiting for another's write lock would hold the thread
- * the other needs to commit.
+ * holds, stops everything else meanwhile.
  *
  * Values are stored as ecto_sqlite3 stores them: booleans as 0 and 1,
  * maps and arrays as JSON text, date-times as ISO 8601 text in UTC.
@@ -479,7 +478,8 @@ export function sqlite(options: SqliteOptions = {}): Adapter {
   return Object.freeze({
     name: "sqlite",
     syntax: sqliteSyntax,
-    defaultPoolSize: driver === "node:sqlite" ? 1 : 5,
+    // Kysely gives out one SQLite connection at a time.
+    defaultPoolSize: 1,
     // SQLITE_MAX_VARIABLE_NUMBER of SQLite 3.32 and later, which both
     // drivers bundle.
     maxParameters: 32766,

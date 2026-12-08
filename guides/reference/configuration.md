@@ -26,7 +26,7 @@ import { sqlite } from "ekto/sqlite";
 
 const repo = createRepo<DB>({
   adapter: sqlite(),
-  database: "app.db", // or ":memory:", with poolSize: 1
+  database: "app.db", // or ":memory:"
   journalMode: "wal", // the default
   busyTimeout: 2000, // ms, the default
   foreignKeys: true, // the default
@@ -37,9 +37,11 @@ const repo = createRepo<DB>({
 `transactionMode` is how a transaction begins when `repo.transact` names no mode; see
 [transaction modes on SQLite](transactions-and-multi.md#transaction-modes-on-sqlite).
 
-The SQLite pool has five connections by default. node-sqlite3 runs queries on libuv's thread pool,
-so a connection waiting up to `busyTimeout` for another's write lock does not block the event loop.
-A `":memory:"` database must use a pool of one, as each connection would open its own.
+A Repo on SQLite has one connection: its queries run one after the other, and a transaction makes
+the others wait until it ends, so two transactions of one Repo never overlap. A larger `poolSize`
+adds nothing, as Kysely gives out one SQLite connection at a time. node-sqlite3 runs queries on
+libuv's thread pool, so a query waiting up to `busyTimeout` for the write lock of another process
+does not block the event loop.
 
 Adding and dropping check constraints in a migration needs SQLite 3.53; `sqlite3` 6.0.1 bundles
 3.52, which adds them but cannot drop them.
@@ -47,9 +49,7 @@ Adding and dropping check constraints in a migration needs SQLite 3.53; `sqlite3
 `sqlite({ driver: "node:sqlite" })` connects with Node's built-in `node:sqlite` instead, so
 nothing needs installing or building (Node prints that it is experimental). It runs each query on
 the event loop's thread: a long query, or a wait of up to `busyTimeout` for a write lock another
-process holds, stops everything else in the process meanwhile. Its pool has one connection by
-default, as with more, a connection waiting for another's lock would hold the thread the other
-needs to commit.
+process holds, stops everything else in the process meanwhile.
 
 ```ts
 const repo = createRepo<DB>({

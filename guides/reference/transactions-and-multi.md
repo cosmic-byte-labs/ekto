@@ -59,7 +59,9 @@ A Multi also has `update`, `delete`, `insertOrUpdate`, `insertAll`, `updateAll`,
 
 ## Transaction modes on SQLite
 
-SQLite has one writer at a time. A transaction begins `deferred` by default: it takes no lock
+A Repo on SQLite has one connection, so its own transactions run one after the other. The modes
+matter when another process, or another Repo, writes to the same file. SQLite has one writer at a
+time. A transaction begins `deferred` by default: it takes no lock
 until its first statement, and the write lock only when it first writes. When two such
 transactions read and then write, the second to write holds a view of the database that is out of
 date, so SQLite refuses its write with `SQLITE_BUSY` at once, whatever the `busyTimeout`.

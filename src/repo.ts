@@ -347,8 +347,7 @@ export interface RepoConfig extends ConnectionOptions {
   readonly adapter: Adapter;
   /**
    * The number of connections the Repo keeps (Ecto's `:pool_size`), by
-   * default the adapter's: 10 on PostgreSQL, 5 on SQLite (1 with the
-   * `node:sqlite` driver).
+   * default the adapter's: 10 on PostgreSQL, 1 on SQLite.
    */
   readonly poolSize?: number;
   /**

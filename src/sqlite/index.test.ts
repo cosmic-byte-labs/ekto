@@ -122,7 +122,7 @@ describe("sqlite adapter", () => {
   });
 
   test("connects with node-sqlite3 or node:sqlite", () => {
-    assert.equal(sqlite().defaultPoolSize, 5);
+    assert.equal(sqlite().defaultPoolSize, 1);
     assert.equal(sqlite({ driver: "node:sqlite" }).defaultPoolSize, 1);
     assert.throws(
       () => sqlite({ driver: "better-sqlite3" as "sqlite3" }),
