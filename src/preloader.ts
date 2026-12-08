@@ -14,7 +14,7 @@ import {
   type SelectQueryNode,
   sql,
 } from "kysely";
-import { association, type Reflection } from "./association.ts";
+import { association, JoinPreload, type Reflection } from "./association.ts";
 import { schemaQuery } from "./query.ts";
 import { type AnySchema, getMeta, putMeta } from "./schema.ts";
 
@@ -72,8 +72,26 @@ type Rec = Record<string, unknown>;
 type AnyQuery = SelectQueryBuilder<any, any, any>;
 type Refine = (query: AnyQuery) => AnyQuery;
 
-/** A normalized preload: per association, its query refinement and nested preloads. */
-type Preloads = Map<string, { query: Refine | undefined; nested: Preloads }>;
+/** The join of a join preload: an alias of the query, or one the Repo adds. */
+export type JoinSpec =
+  | { readonly kind: "joined"; readonly alias: string }
+  | { readonly kind: "auto" };
+
+/**
+ * A normalized preload: per association, its query refinement, its join
+ * when it is preloaded from a join of the query, and its nested preloads.
+ */
+export type Preloads = Map<
+  string,
+  { query: Refine | undefined; join: JoinSpec | undefined; nested: Preloads }
+>;
+
+/**
+ * Where a spec is, for its join preloads: at the root of a query's
+ * preloads or under a join preload (`query`), under a preload with a query
+ * of its own (`nested`), or given to `Repo.preload` (`records`).
+ */
+type Place = "query" | "nested" | "records";
 
 /** The column under which a many-to-many query selects the owner key. */
 const OWNER_KEY = "__ekto_owner_key";
@@ -86,7 +104,7 @@ export async function preload(
   options: PreloadOptions = {},
 ): Promise<unknown> {
   if (input === null || input === undefined) return input;
-  const preloads = normalize(spec, spec, new Map());
+  const preloads = normalize(spec, spec, new Map(), "records");
   const mode: Mode = {
     force: options.force ?? false,
     parallel: options.inParallel ?? true,
@@ -109,34 +127,99 @@ export async function preload(
  * as associations may refer to schemas not defined yet.
  */
 export function checkPreloadSpec(spec: unknown): void {
-  normalize(spec, spec, new Map());
+  normalize(spec, spec, new Map(), "query");
+}
+
+/**
+ * The preloads of a query, normalized: join preloads are allowed at their
+ * root and under other join preloads.
+ */
+export function queryPreloads(spec: unknown): Preloads {
+  return normalize(spec, spec, new Map(), "query");
+}
+
+/**
+ * Preloads the normalized preloads of a query into its records. The
+ * associations a join of the query has loaded are kept, and their nested
+ * preloads run.
+ */
+export function preloadInto(
+  context: PreloadContext,
+  records: readonly object[],
+  preloads: Preloads,
+): Promise<unknown[]> {
+  return preloadEach(context, records, preloads, {
+    force: false,
+    parallel: true,
+  });
 }
 
 /** Normalizes a preload spec, merging repeated associations (Ecto's `normalize`). */
-function normalize(spec: unknown, original: unknown, into: Preloads): Preloads {
+function normalize(
+  spec: unknown,
+  original: unknown,
+  into: Preloads,
+  place: Place,
+): Preloads {
+  // What is under a preload with a query of its own cannot join.
+  const under = place === "records" ? place : "nested";
   if (typeof spec === "string") {
-    merge(into, spec, undefined, new Map());
+    merge(into, spec, undefined, undefined, new Map());
   } else if (Array.isArray(spec)) {
-    for (const item of spec) normalize(item, original, into);
+    for (const item of spec) normalize(item, original, into, place);
   } else if (isPlainObject(spec)) {
     for (const [name, value] of Object.entries(spec)) {
       // An undefined value leaves the association out (a conditional spec).
       if (value === undefined) continue;
       if (value === true) {
-        merge(into, name, undefined, new Map());
+        merge(into, name, undefined, undefined, new Map());
       } else if (typeof value === "function") {
-        merge(into, name, value as Refine, new Map());
+        merge(into, name, value as Refine, undefined, new Map());
+      } else if (value instanceof JoinPreload) {
+        if (place !== "query") joinMisplaced(name, original, place);
+        const nested =
+          value.nested === undefined
+            ? new Map()
+            : normalize(value.nested, original, new Map(), place);
+        const join: JoinSpec =
+          value.kind === "joined"
+            ? { kind: "joined", alias: value.alias as string }
+            : { kind: "auto" };
+        merge(into, name, undefined, join, nested);
       } else if (Array.isArray(value) && typeof value[0] === "function") {
         if (value.length !== 2) invalid(value, original);
-        merge(into, name, value[0], normalize(value[1], original, new Map()));
+        merge(
+          into,
+          name,
+          value[0],
+          undefined,
+          normalize(value[1], original, new Map(), under),
+        );
       } else {
-        merge(into, name, undefined, normalize(value, original, new Map()));
+        merge(
+          into,
+          name,
+          undefined,
+          undefined,
+          normalize(value, original, new Map(), under),
+        );
       }
     }
   } else {
     invalid(spec, original);
   }
   return into;
+}
+
+function joinMisplaced(name: string, original: unknown, place: Place): never {
+  throw new TypeError(
+    place === "records"
+      ? `cannot preload ${name} with a join in ${inspect(original)}: Repo.preload loads into ` +
+          "records and has no query to join; joined() and autoJoin() go in the preloads of a query"
+      : `cannot preload ${name} with a join in ${inspect(original)}: a join preload goes at the ` +
+          "root of a query's preloads or under another join preload, not under a preload " +
+          "that runs a query of its own",
+  );
 }
 
 function invalid(spec: unknown, original: unknown): never {
@@ -150,11 +233,12 @@ function merge(
   into: Preloads,
   name: string,
   query: Refine | undefined,
+  join: JoinSpec | undefined,
   nested: Preloads,
 ): void {
   const existing = into.get(name);
   if (existing === undefined) {
-    into.set(name, { query, nested });
+    into.set(name, { query, join, nested });
     return;
   }
   if (existing.query !== undefined && query !== undefined) {
@@ -162,9 +246,27 @@ function merge(
       `cannot preload ${name} as it has been supplied more than once with different queries`,
     );
   }
+  if (
+    existing.join !== undefined &&
+    join !== undefined &&
+    (existing.join.kind !== join.kind ||
+      (existing.join.kind === "joined" &&
+        join.kind === "joined" &&
+        existing.join.alias !== join.alias))
+  ) {
+    throw new TypeError(
+      `cannot preload ${name} as it has been supplied more than once with different joins`,
+    );
+  }
   existing.query ??= query;
+  existing.join ??= join;
+  if (existing.query !== undefined && existing.join !== undefined) {
+    throw new TypeError(
+      `cannot preload ${name} both with a join and with a query of its own`,
+    );
+  }
   for (const [child, value] of nested) {
-    merge(existing.nested, child, value.query, value.nested);
+    merge(existing.nested, child, value.query, value.join, value.nested);
   }
 }
 

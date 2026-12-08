@@ -9,8 +9,10 @@ import {
 } from "kysely";
 import type { QueryEvent } from "./adapter.ts";
 import {
+  autoJoin,
   belongsTo,
   hasMany,
+  joined,
   manyToMany,
   type PreloadQuery,
 } from "./association.ts";
@@ -97,6 +99,27 @@ class Fan extends schema("q_users", { id: t.id(), email: t.string() }) {
     friend: belongsTo(() => Fan, { foreignKey: "id" }),
   };
 }
+
+/** The posts with their user as associations to join. */
+class Note extends schema("q_posts", {
+  id: t.id(),
+  title: t.string(),
+  user_id: t.integer(),
+  shout: t.string({ virtual: true }),
+}) {
+  static associations = {
+    writer: belongsTo(() => Fan, { foreignKey: "user_id" }),
+    ann: belongsTo(() => Fan, {
+      foreignKey: "user_id",
+      where: { email: "ann@x" },
+    }),
+    keyless: belongsTo(() => Keyless, { foreignKey: "user_id" }),
+    author: belongsTo(() => Author, { foreignKey: "user_id" }),
+  };
+}
+
+/** The users without a primary key. */
+const Keyless = schema("q_users", { id: t.integer(), email: t.string() });
 
 const Other = schema("q_others", { id: t.id() });
 
@@ -818,6 +841,266 @@ function suite(
         () => from(Entry).$call(joinAssoc("author", { on: "x" })),
         /unknown joinAssoc option on/,
       );
+    });
+
+    test("autoJoin preloads a belongsTo association in the query itself", async () => {
+      await insertPost("Orphan", 0);
+      const query = from(Note, { preload: { writer: autoJoin() } }).orderBy(
+        "q_posts.id",
+      );
+      events.length = 0;
+      const notes = await repo.all(query);
+      assert.equal(events.length, 1, "one query for the posts and their users");
+      assert.deepEqual(
+        notes.map((n) => [n.title, n.writer?.email ?? null]),
+        [
+          ["Ecto", "ann@x"],
+          ["Elixir", "ann@x"],
+          ["Kysely", "bob@x"],
+          ["Orphan", null],
+        ],
+      );
+      type _writer = Expect<
+        Equal<(typeof notes)[number]["writer"], Infer<typeof Fan> | null>
+      >;
+      // The records are records of their schemas.
+      assert.equal(getMeta(notes[0]?.writer as object)?.schema, Fan);
+      assert.equal(getMeta(notes[0]?.writer as object)?.state, "loaded");
+      assert.equal(notes[0]?.writer?.id, ann.id);
+      assert.deepEqual(Object.keys(notes[0] ?? {}).sort(), [
+        "id",
+        "shout",
+        "title",
+        "user_id",
+        "writer",
+      ]);
+
+      const { sql: text } = repo.toSql(query);
+      assert.match(
+        text,
+        /"__ekto_j0"\."id" as "_e0_id", "__ekto_j0"\."email" as "_e0_email" from "q_posts" left join "q_users" as "__ekto_j0" on "__ekto_j0"\."id" = "q_posts"\."user_id"/,
+      );
+
+      // one and oneOrThrow load it too.
+      const one = await repo.oneOrThrow(query.where("title", "=", "Kysely"));
+      assert.equal(one.writer?.email, "bob@x");
+      const none = await repo.one(query.where("title", "=", "Orphan"));
+      assert.equal(none?.writer, null);
+
+      // What does not load the records runs the query as written.
+      assert.equal(await repo.aggregate(query.clearOrderBy(), "count"), 4);
+      assert.equal(await repo.exists(query), true);
+      const ids = await repo.all(
+        from(Post).where("id", "in", query.clearSelect().select("q_posts.id")),
+      );
+      assert.equal(ids.length, 4);
+    });
+
+    test("joined preloads from a join of the query", async () => {
+      await insertPost("Orphan", 0);
+      const query = from(Note)
+        .$call(joinAssoc("writer", { as: "w" }))
+        .where("w.email", "like", "%@x")
+        .orderBy("w.email", "desc")
+        .orderBy("q_posts.id")
+        .$call(preload({ writer: joined("w") }));
+      events.length = 0;
+      const notes = await repo.all(query);
+      assert.equal(events.length, 1);
+      // The inner join leaves out the post without a user.
+      assert.deepEqual(
+        notes.map((n) => [n.title, n.writer?.email]),
+        [
+          ["Kysely", "bob@x"],
+          ["Ecto", "ann@x"],
+          ["Elixir", "ann@x"],
+        ],
+      );
+      type _writer = Expect<
+        Equal<(typeof notes)[number]["writer"], Infer<typeof Fan> | null>
+      >;
+
+      // The alias is checked: in types for preload(), and when the query runs.
+      assert.throws(
+        // @ts-expect-error the query has no join named x
+        () => query.$call(preload({ writer: joined("x") })),
+        /more than once with different joins/,
+      );
+      assert.throws(
+        () => repo.toSql(from(Note, { preload: { writer: joined("x") } })),
+        /preloads writer from the join x, which it does not have/,
+      );
+
+      // A join of any kind will do, a subquery included, and its conditions
+      // decide what is loaded.
+      const sub = from(Note)
+        .leftJoin(
+          (eb) =>
+            eb
+              .selectFrom("q_users")
+              .select(["q_users.id", "q_users.email"])
+              .where("q_users.email", "=", "bob@x")
+              .as("u"),
+          (join) => join.onRef("u.id", "=", "q_posts.user_id"),
+        )
+        .orderBy("q_posts.id")
+        .$call(preload({ writer: joined("u") }));
+      assert.deepEqual(
+        (await repo.all(sub)).map((n) => n.writer?.email ?? null),
+        [null, null, "bob@x", null],
+      );
+
+      // The virtual fields a query selects are still set.
+      const shouting = await repo.all(
+        query.select((eb) => eb.fn<string>("upper", ["title"]).as("shout")),
+      );
+      assert.equal(shouting[0]?.shout, "KYSELY");
+      assert.equal(shouting[0]?.writer?.email, "bob@x");
+    });
+
+    test("join preloads nest, and mix with preloads that run a query", async () => {
+      // Two joins of one table, each under an alias of its own.
+      const nested = from(Note, {
+        preload: { writer: autoJoin({ friend: autoJoin() }) },
+      }).orderBy("q_posts.id");
+      events.length = 0;
+      const notes = await repo.all(nested);
+      assert.equal(events.length, 1);
+      assert.deepEqual(
+        notes.map((n) => n.writer?.friend?.email),
+        ["ann@x", "ann@x", "bob@x"],
+      );
+      type _friend = Expect<
+        Equal<
+          NonNullable<(typeof notes)[number]["writer"]>["friend"],
+          Infer<typeof Fan> | null
+        >
+      >;
+      assert.match(
+        repo.toSql(nested).sql,
+        /"__ekto_j1"\."id" = "__ekto_j0"\."id"/,
+      );
+
+      // A joined alias with an added join under it, and a query under that.
+      const mixed = from(Note)
+        .$call(joinAssoc("author", { type: "left", as: "a" }))
+        .orderBy("q_posts.id")
+        .$call(preload({ author: joined("a", "posts"), ann: autoJoin() }));
+      events.length = 0;
+      const loaded = await repo.all(mixed);
+      assert.equal(events.length, 2, "the posts with both joins, then posts");
+      assert.deepEqual(
+        loaded.map((n) => [
+          n.author?.email,
+          n.author?.posts.length,
+          n.ann?.email ?? null,
+        ]),
+        [
+          ["ann@x", 2, "ann@x"],
+          ["ann@x", 2, "ann@x"],
+          ["bob@x", 1, null],
+        ],
+      );
+      type _posts = Expect<
+        Equal<
+          NonNullable<(typeof loaded)[number]["author"]>["posts"],
+          Infer<typeof Entry>[]
+        >
+      >;
+      // The where of the association is in the join the Repo adds.
+      const { sql: text, params } = repo.toSql(mixed);
+      assert.match(
+        text,
+        /left join "q_users" as "__ekto_j0" on .* and "__ekto_j0"\."email" = /,
+      );
+      assert.deepEqual(params, ["ann@x"]);
+
+      // Beside a preload with a query of its own, given in several calls.
+      const beside = from(Note)
+        .$call(preload("author"))
+        .$call(preload({ writer: autoJoin() }))
+        .$call(preload({ writer: autoJoin({ friend: autoJoin() }) }))
+        .where("title", "=", "Kysely");
+      events.length = 0;
+      const kysely = await repo.oneOrThrow(beside);
+      assert.equal(events.length, 2);
+      assert.equal(kysely.author?.email, "bob@x");
+      assert.equal(kysely.writer?.friend?.email, "bob@x");
+    });
+
+    test("a join preload of a schema without a primary key", async () => {
+      await insertPost("Orphan", 0);
+      const notes = await repo.all(
+        from(Note, { preload: { keyless: autoJoin() } }).orderBy("q_posts.id"),
+      );
+      assert.deepEqual(
+        notes.map((n) => n.keyless?.email ?? null),
+        ["ann@x", "ann@x", "bob@x", null],
+      );
+    });
+
+    test("join preloads reject what they cannot do", async () => {
+      const posts = await repo.all(Note);
+      await assert.rejects(
+        repo.preload(posts, { writer: autoJoin() } as never),
+        /cannot preload writer with a join [\s\S]*Repo\.preload loads into records/,
+      );
+      await assert.rejects(
+        repo.preload(posts, { writer: joined("w") } as never),
+        /Repo\.preload loads into records/,
+      );
+      // Under a preload that runs a query of its own.
+      assert.throws(
+        () =>
+          from(Author, {
+            // @ts-expect-error a join preload under a preload with a query
+            preload: { posts: { author: autoJoin() } },
+          }),
+        /a join preload goes at the root of a query's preloads or under another join preload/,
+      );
+      assert.throws(
+        () =>
+          from(Author).$call(
+            // @ts-expect-error a join preload under a preload with a query
+            preload({ posts: [(q) => q, { author: joined("a") }] }),
+          ),
+        /under another join preload/,
+      );
+      // Given twice, differently.
+      assert.throws(
+        () =>
+          from(Note, { preload: { writer: joined("a") } }).$call(
+            preload({ writer: autoJoin() }),
+          ),
+        /cannot preload writer as it has been supplied more than once with different joins/,
+      );
+      assert.throws(
+        () =>
+          from(Note, { preload: { writer: autoJoin() } }).$call(
+            preload({ writer: (q) => q }),
+          ),
+        /cannot preload writer both with a join and with a query of its own/,
+      );
+      // Clauses the columns of a join cannot be selected with.
+      const query = from(Note, { preload: { writer: autoJoin() } });
+      assert.throws(
+        () => repo.toSql(query.groupBy("q_posts.id")),
+        /preloads writer with a join and uses groupBy/,
+      );
+      assert.throws(
+        () => repo.toSql(query.distinct()),
+        /preloads writer with a join and uses distinct/,
+      );
+      await assert.rejects(
+        repo.all(query.union(from(Note))),
+        /preloads writer with a join and uses a set operation/,
+      );
+      // Associations of many records are not joined.
+      assert.throws(
+        () => repo.toSql(from(Author, { preload: { posts: autoJoin() } })),
+        /only belongsTo associations are preloaded from a join/,
+      );
+      assert.throws(() => joined("" as string), /joined expects the alias/);
     });
 
     test("joins keep the schema's columns", async () => {

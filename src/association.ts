@@ -680,6 +680,140 @@ export type PreloadSpec<S, DB = any> =
       >;
     };
 
+declare const joinBrand: unique symbol;
+
+/**
+ * A join preload of an alias the query joins: the value of `joined(alias)`
+ * in the preloads of a query.
+ */
+export interface Joined<A extends string = string, P = unknown> {
+  readonly [joinBrand]: {
+    readonly kind: "joined";
+    readonly alias: A;
+    readonly nested: P;
+  };
+}
+
+/**
+ * A join preload that joins its association itself: the value of
+ * `autoJoin()` in the preloads of a query.
+ */
+export interface AutoJoin<P = unknown> {
+  readonly [joinBrand]: { readonly kind: "auto"; readonly nested: P };
+}
+
+/**
+ * What `joined` and `autoJoin` return: a value that is not a plain object,
+ * so that it is not taken for a nested preload spec.
+ */
+export class JoinPreload {
+  readonly kind: "joined" | "auto";
+  readonly alias: string | undefined;
+  readonly nested: unknown;
+
+  constructor(
+    kind: "joined" | "auto",
+    alias: string | undefined,
+    nested: unknown,
+  ) {
+    this.kind = kind;
+    this.alias = alias;
+    this.nested = nested;
+    Object.freeze(this);
+  }
+}
+
+/**
+ * Preloads an association from a join of the query (Ecto's
+ * `join: a in assoc(p, :author), preload: [author: a]`): the records come
+ * from the rows of the query itself, with no query of their own. `alias` is
+ * the name the related table has in the query, as `joinAssoc` or a join of
+ * your own gives it:
+ *
+ * ```ts
+ * const posts = await repo.all(
+ *   from(Post)
+ *     .$call(joinAssoc("author", { as: "a" }))
+ *     .where("a.name", "like", "J%")
+ *     .$call(preload({ author: joined("a") })),
+ * );
+ * ```
+ *
+ * The join decides what is loaded: an inner join leaves out the records
+ * without a match, and the conditions of the join and of the query apply
+ * to the associated records too. The alias may be of any join that has the
+ * columns of the related schema's fields, a subquery or a lateral join
+ * included.
+ *
+ * `nested` preloads into the joined records: `joined` and `autoJoin`
+ * values for joins of this query, and anything else as a preload with a
+ * query of its own. A join preload is given to a query (`from(Schema, {
+ * preload })`, `preload()`), at the root of its preloads or under another
+ * join preload; `Repo.preload` has no query to join and rejects it.
+ *
+ * The query cannot use `groupBy`, `distinct` or a set operation, whose
+ * result the selected columns of the join would change.
+ */
+export function joined<const A extends string>(alias: A): Joined<A, never>;
+export function joined<const A extends string, const P>(
+  alias: A,
+  nested: P,
+): Joined<A, P>;
+export function joined(alias: unknown, nested?: unknown): unknown {
+  if (typeof alias !== "string" || alias === "") {
+    throw new TypeError(
+      `joined expects the alias of a join of the query, got: ${inspect(alias)}`,
+    );
+  }
+  return new JoinPreload("joined", alias, nested);
+}
+
+/**
+ * Preloads an association with a join that the Repo adds to the query: a
+ * left join on the association's keys and `where`, so every record of the
+ * query is kept, and the association is null where nothing matches.
+ *
+ * ```ts
+ * const posts = await repo.all(from(Post, { preload: { author: autoJoin("profile") } }));
+ * ```
+ *
+ * The join exists only when `Repo.all`, `one` or `oneOrThrow` loads the
+ * records (and in `Repo.toSql`): the query cannot refer to it, and counts
+ * and subqueries of the query do not have it. To filter or order by the
+ * association, join it with `joinAssoc` and preload it with `joined`.
+ *
+ * `nested`, where it may be given and what the query cannot use are as
+ * for `joined`.
+ */
+export function autoJoin(): AutoJoin<never>;
+export function autoJoin<const P>(nested: P): AutoJoin<P>;
+export function autoJoin(nested?: unknown): unknown {
+  return new JoinPreload("auto", undefined, nested);
+}
+
+type QueryPreloadValue<DB, R, A extends string> =
+  | PreloadValue<DB, R>
+  | Joined<A, QueryPreloadSpec<R, DB, A>>
+  | AutoJoin<QueryPreloadSpec<R, DB, A>>;
+
+/**
+ * What a query preloads (`from(Schema, { preload })`, `preload()`): a
+ * `PreloadSpec` in which an association may also be preloaded from a join
+ * of the query, with `joined(alias)` or `autoJoin()`. `A` is the aliases
+ * `joined` may name.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: the database type defaults to any, as for Repo
+export type QueryPreloadSpec<S, DB = any, A extends string = string> =
+  | AssociationName<S>
+  | readonly QueryPreloadSpec<S, DB, A>[]
+  | {
+      readonly [N in AssociationName<S>]?: QueryPreloadValue<
+        DB,
+        RelatedSchema<S, N>,
+        A
+      >;
+    };
+
 // biome-ignore lint/complexity/noBannedTypes: the type with no properties
 type Empty = {};
 
@@ -691,11 +825,15 @@ type UnionToIntersection<U> = (
   ? I
   : never;
 
-type Nested<V> = V extends readonly [unknown, infer P]
+type Nested<V> = V extends {
+  readonly [joinBrand]: { readonly nested: infer P };
+}
   ? P
-  : V extends true | undefined | ((...args: never[]) => unknown)
-    ? never
-    : V;
+  : V extends readonly [unknown, infer P]
+    ? P
+    : V extends true | undefined | ((...args: never[]) => unknown)
+      ? never
+      : V;
 
 /** The associations of an object spec that are always preloaded. */
 type AlwaysLoaded<S, P> = {

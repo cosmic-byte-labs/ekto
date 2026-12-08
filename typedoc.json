@@ -59,6 +59,7 @@
     "src/association.ts:MaybeLoaded",
     "src/association.ts:Nested",
     "src/association.ts:PreloadValue",
+    "src/association.ts:QueryPreloadValue",
     "src/association.ts:TableOf",
     "src/association.ts:UnionToIntersection",
     "src/changeset.ts:Changes",

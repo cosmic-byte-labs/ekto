@@ -67,6 +67,7 @@ import {
   SchemaMismatchError,
   StaleEntryError,
 } from "./errors.ts";
+import { hydrate, type JoinedAssociation, planJoins } from "./join-preload.ts";
 import type { DriverTypes, KyselyTable } from "./kysely.ts";
 import { Multi, type MultiResult, type Operation } from "./multi.ts";
 import { pooledDialect } from "./pool.ts";
@@ -74,11 +75,15 @@ import {
   assocQuery,
   type PreloadContext,
   type PreloadOptions,
+  type Preloads,
   preload,
+  preloadInto,
+  queryPreloads,
 } from "./preloader.ts";
 import {
   type AssocQuery,
   bindQuery,
+  builderOf,
   type CheckSelection,
   isUnboundQuery,
   type SchemaRecord,
@@ -278,7 +283,9 @@ type IsAny<T> = 0 extends 1 & T ? true : false;
 type Compiled = {
   compiled: CompiledQuery;
   schema?: AnySchema;
-  preload?: unknown;
+  preload?: Preloads;
+  /** The associations the query preloads from its joins. */
+  joined?: readonly JoinedAssociation[];
 };
 
 /**
@@ -1623,23 +1630,30 @@ function bind<DB>(
     return compile(query, fn).compiled;
   }
 
+  /** Whether a query is compiled with the joins and columns of its join preloads. */
+  type Joins = "with joins" | "as written";
+
   /**
    * Compiles a query, and gives the schema a `from(Schema)` query loads.
    * Queries of `queries()` are compiled here, with this Repo's Kysely
    * instance, so its dialect and plugins apply.
    */
-  function compile(query: unknown, fn: string): Compiled {
+  function compile(
+    query: unknown,
+    fn: string,
+    joins: Joins = "as written",
+  ): Compiled {
     if (query instanceof Sql) {
       const { sql: text, params } = query.compile(adapter.syntax);
       return { compiled: CompiledQuery.raw(text, [...params]) };
     }
-    if (isUnboundQuery(query)) return bound(query);
+    if (isUnboundQuery(query)) return bound(query, joins);
     if (isCompiledQuery(query)) return { compiled: query };
     if (isRawBuilder(query)) return { compiled: query.compile(executor.db) };
     if (isCompilable(query)) {
       const compiled: unknown = query.compile();
       return isUnboundQuery(compiled)
-        ? bound(compiled)
+        ? bound(compiled, joins)
         : { compiled: compiled as CompiledQuery };
     }
     if (isCompiledSql(query))
@@ -1649,13 +1663,34 @@ function bind<DB>(
     );
   }
 
-  function bound(query: UnboundQuery): Compiled {
-    const compiled = bindQuery(query, executor.db, preloadContext.param);
+  /**
+   * Compiles a query of `queries()`. Only what loads its records
+   * (`all`, `one`, `oneOrThrow`) and `toSql` compile it with the joins and
+   * columns of its join preloads: a count, a subquery or `Repo.query` runs
+   * it as written.
+   */
+  function bound(query: UnboundQuery, joins: Joins): Compiled {
+    const { db } = executor;
+    const dump = preloadContext.param;
     const of = schemaOfQuery(query);
-    if (of === undefined) return { compiled };
-    return of.preload === undefined
-      ? { compiled, schema: of.schema }
-      : { compiled, schema: of.schema, preload: of.preload };
+    if (of === undefined) return { compiled: bindQuery(query, db, dump) };
+    const { schema } = of;
+    if (of.preload === undefined) {
+      return { compiled: bindQuery(query, db, dump), schema };
+    }
+    const preload = queryPreloads(of.preload);
+    const plan =
+      joins === "with joins"
+        ? planJoins(schema, preload, builderOf(query))
+        : undefined;
+    return plan === undefined
+      ? { compiled: bindQuery(query, db, dump), schema, preload }
+      : {
+          compiled: bindQuery(query, db, dump, plan.node),
+          schema,
+          preload,
+          joined: plan.joined,
+        };
   }
 
   /** Compiles a query that must not write (Repo.all/one/query). */
@@ -1663,8 +1698,12 @@ function bind<DB>(
     return compileReadWithSchema(query, fn).compiled;
   }
 
-  function compileReadWithSchema(query: unknown, fn: string): Compiled {
-    const result = compile(query, fn);
+  function compileReadWithSchema(
+    query: unknown,
+    fn: string,
+    joins: Joins = "as written",
+  ): Compiled {
+    const result = compile(query, fn, joins);
     const write = writeKinds[result.compiled.query.kind];
     if (write !== undefined) {
       throw new TypeError(
@@ -1684,42 +1723,66 @@ function bind<DB>(
     first: unknown,
     second: unknown,
     hasQuery: boolean,
-  ): Promise<{ rows: readonly object[]; sql: string; preload?: unknown }> {
+  ): Promise<{ rows: readonly object[]; sql: string; preload?: Preloads }> {
     if (!isSchema(first)) {
       if (hasQuery) {
         throw new TypeError(
           `Repo.${fn} expects a schema as its first argument when given a query, got: ${inspect(first)}`,
         );
       }
-      const { compiled, schema, preload } = compileReadWithSchema(first, fn);
+      const { compiled, schema, preload, joined } = compileReadWithSchema(
+        first,
+        fn,
+        "with joins",
+      );
       const { rows } = await executor.execute(compiled, schema?.source);
       return {
-        rows: schema ? rows.map((row) => loadSelected(schema, row)) : rows,
+        rows: schema
+          ? rows.map((row) =>
+              withJoined(loadSelected(schema, row), row, joined),
+            )
+          : rows,
         sql: compiled.sql,
         preload,
       };
     }
-    const { compiled, preload } = hasQuery
-      ? compileReadWithSchema(second, fn)
+    const { compiled, preload, joined } = hasQuery
+      ? compileReadWithSchema(second, fn, "with joins")
       : {
           compiled: compileQuery(selectSql(first, []), fn),
           preload: undefined,
+          joined: undefined,
         };
     const { rows } = await executor.execute(compiled, first.source);
     return {
-      rows: rows.map((row) => loadRow(first, row)),
+      rows: rows.map((row) => withJoined(loadRow(first, row), row, joined)),
       sql: compiled.sql,
       preload,
     };
   }
 
-  /** Preloads the spec of a `from(Schema, { preload })` query into its records. */
+  /** Sets the associations a row has joined (join preloads) on its record. */
+  function withJoined(
+    record: object,
+    row: Values,
+    joined: readonly JoinedAssociation[] | undefined,
+  ): object {
+    if (joined !== undefined) {
+      hydrate(joined, record as Record<string, unknown>, row, loadSelected);
+    }
+    return record;
+  }
+
+  /**
+   * Preloads the preloads of a `from(Schema, { preload })` query into its
+   * records: those its joins have not loaded.
+   */
   async function preloaded(
     records: readonly object[],
-    spec: unknown,
+    preloads: Preloads | undefined,
   ): Promise<readonly object[]> {
-    if (spec === undefined || records.length === 0) return records;
-    return (await preload(preloadContext, records, spec)) as object[];
+    if (preloads === undefined || records.length === 0) return records;
+    return (await preloadInto(preloadContext, records, preloads)) as object[];
   }
 
   /**
@@ -1796,7 +1859,7 @@ function bind<DB>(
   function toSql(input: unknown): CompiledSql {
     const compiled = isSchema(input)
       ? compileQuery(selectSql(input, []), "toSql")
-      : compileQuery(input, "toSql");
+      : compile(input, "toSql", "with joins").compiled;
     return { sql: compiled.sql, params: [...compiled.parameters] };
   }
 

@@ -697,6 +697,47 @@ The query a refinement receives selects the columns of the related schema's fiel
 `from(Schema)` does. A column it selects under the name of a virtual field sets that field,
 loaded with the field's type.
 
+### Join preloads
+
+A `belongsTo` association can also be loaded by the query itself, from a join, instead of with a
+query of its own (Ecto's `preload: [author: a]` of a joined binding). `autoJoin()` has the Repo
+add the join, a left join on the association's keys and `where`:
+
+```ts
+// import { autoJoin, joinAssoc, joined, preload } from "ekto"
+const posts = await repo.all(
+  from(Post, { preload: { author: autoJoin() } }),
+);
+posts[0]?.author; // User | null, from the same query
+```
+
+`joined(alias)` loads the association from a join the query already has, so the query can filter
+and order by it, and the join decides what is loaded: an inner join leaves out the posts without
+an author.
+
+```ts
+const byJosé = await repo.all(
+  from(Post)
+    .$call(joinAssoc("author", { as: "a" }))
+    .where("a.name", "like", "José%")
+    .orderBy("a.name")
+    .$call(preload({ author: joined("a") })),
+);
+```
+
+Both take nested preloads as a second argument, `autoJoin({ profile: autoJoin() })` or
+`joined("a", "posts")`: `joined` and `autoJoin` values there are further joins of the query, and
+anything else is preloaded with a query of its own. A join preload goes at the root of a query's
+preloads or under another join preload, and only in a query: `repo.preload` rejects it.
+
+The join of `autoJoin()` exists only where the records are loaded (`repo.all`, `one`,
+`oneOrThrow`) and in `repo.toSql`; `repo.aggregate`, `repo.exists` and subqueries run the query
+as written. That is why it is always a left join, which leaves the rows of the query as they
+are, and why the query cannot refer to it: to filter by an association, join it yourself. A
+query with a join preload cannot use `groupBy`, `distinct` or a set operation.
+
+### Keys
+
 The query of an association filters by the keys of all the records. On PostgreSQL several keys
 are one array parameter, `"author_id" = ANY($1)`, as in Ecto: the SQL is the same for any number
 of keys. On SQLite they are an `IN` list, and a preload of more keys than a statement takes
@@ -958,7 +999,8 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   `join: c in assoc(p, :comments)` is `joinAssoc("comments", { as: "c" })`.
 - `preload: [...]` in a query is `from(Post, { preload: [...] })` or
   `query.$call(preload([...]))`, and `Repo.preload` is `repo.preload`. Preloads run one query per
-  association; there are no join preloads yet.
+  association. A join preload, `preload: [author: a]` of a joined binding, is
+  `preload({ author: joined("a") })`, for `belongsTo` associations.
 - Field options are an object: `field :name, :string, default: "x"` is
   `name: t.string({ default: "x" })`.
 - Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.

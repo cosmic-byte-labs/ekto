@@ -46,7 +46,7 @@ import {
   type AssociationName,
   association,
   type PreloadedFields,
-  type PreloadSpec,
+  type QueryPreloadSpec,
   type RelatedSchema,
 } from "./association.ts";
 import { checkPreloadSpec } from "./preloader.ts";
@@ -248,7 +248,7 @@ export interface From<DB> extends SelectFromOf<DB> {
   ): FromQuery<DB, S>;
   <
     S extends AnySchema & { readonly source: keyof DB & string },
-    const P extends PreloadSpec<S, DB>,
+    const P extends QueryPreloadSpec<S, DB>,
   >(
     schema: S,
     options: FromOptions<P>,
@@ -420,11 +420,19 @@ export type WithPreload<Q, P> =
  */
 export function preload<
   Q extends AnySelect,
-  const P extends PreloadSpec<SchemaOfQuery<Q>, DatabaseOfQuery<Q>>,
+  const P extends QueryPreloadSpec<
+    SchemaOfQuery<Q>,
+    DatabaseOfQuery<Q>,
+    TablesOfQuery<Q> & string
+  >,
 >(query: Q, spec: P): WithPreload<Q, P>;
 export function preload<
   Q extends AnySelect,
-  const P extends PreloadSpec<SchemaOfQuery<Q>, DatabaseOfQuery<Q>>,
+  const P extends QueryPreloadSpec<
+    SchemaOfQuery<Q>,
+    DatabaseOfQuery<Q>,
+    TablesOfQuery<Q> & string
+  >,
 >(spec: P): (query: Q) => WithPreload<Q, P>;
 export function preload(...args: [unknown, unknown] | [unknown]): unknown {
   if (args.length === 1) {
@@ -722,6 +730,18 @@ function selectedAll(node: OperationNode): string {
       ? (selection as ReferenceNode).table?.table.identifier.name
       : undefined;
   return table === undefined ? "*" : `${table}.*`;
+}
+
+/**
+ * A builder of an unbound query's node, to derive the query a Repo runs
+ * from it.
+ */
+export function builderOf(query: UnboundQuery): AnySelect {
+  return createSelectQueryBuilder({
+    queryId: query.queryId,
+    queryNode: query.query as SelectQueryNode,
+    executor: unboundDb.getExecutor(),
+  });
 }
 
 /**
