@@ -365,14 +365,19 @@ export class Executor<DB = unknown> {
       this.#checkConnectionIsFree();
       const start = () => this.db.startTransaction().execute();
       const asked = fallback === undefined ? undefined : (mode ?? fallback);
-      const trx = await (asked === undefined
-        ? start()
-        : requestedTransactionMode.run(asked, start));
+      const trx = await this.#report(
+        asked === undefined ? "BEGIN" : `BEGIN ${asked.toUpperCase()}`,
+        () =>
+          asked === undefined
+            ? start()
+            : requestedTransactionMode.run(asked, start),
+      );
       return {
         executor: new Executor(trx, this.context, depth, base, asked),
-        end: async (ok) => {
-          await (ok ? trx.commit() : trx.rollback()).execute();
-        },
+        end: (ok) =>
+          this.#report(ok ? "COMMIT" : "ROLLBACK", () =>
+            (ok ? trx.commit() : trx.rollback()).execute(),
+          ),
       };
     }
     let inherited = this.#mode;
@@ -387,16 +392,42 @@ export class Executor<DB = unknown> {
     }
     const name = `ekto_savepoint_${depth}`;
     const trx = this.db as ControlledTransaction<DB>;
-    const savepoint = await trx.savepoint(name).execute();
+    const savepoint = await this.#report(`SAVEPOINT ${name}`, () =>
+      trx.savepoint(name).execute(),
+    );
     return {
       executor: new Executor(savepoint, this.context, depth, base, inherited),
-      end: async (ok) => {
-        await (ok
-          ? savepoint.releaseSavepoint(name)
-          : savepoint.rollbackToSavepoint(name)
-        ).execute();
-      },
+      end: (ok) =>
+        this.#report(
+          ok ? `RELEASE SAVEPOINT ${name}` : `ROLLBACK TO SAVEPOINT ${name}`,
+          async () => {
+            await (ok
+              ? savepoint.releaseSavepoint(name)
+              : savepoint.rollbackToSavepoint(name)
+            ).execute();
+          },
+        ),
     };
+  }
+
+  /** Runs a transaction statement and reports it to onQuery, as Ecto logs begin and commit. */
+  async #report<T>(sql: string, run: () => Promise<T>): Promise<T> {
+    const start = performance.now();
+    let error: unknown;
+    try {
+      return await run();
+    } catch (e) {
+      error = e;
+      throw e;
+    } finally {
+      this.context.onQuery?.({
+        sql,
+        params: [],
+        source: undefined,
+        durationMs: performance.now() - start,
+        error,
+      });
+    }
   }
 
   /**

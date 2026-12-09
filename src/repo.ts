@@ -1460,6 +1460,8 @@ function bind<DB>(
       return { ok: false, changeset: putRepoAndAction(changeset, "insert") };
 
     const schema = schemaOf(changeset.data, "insert");
+    // As Ecto, a record written to another table (putMeta) keeps its source.
+    const source = getMeta(changeset.data)?.source ?? schema.source;
     const returning = returningFields(schema, options.returning);
     const onConflict = onConflictSql(
       schema,
@@ -1484,7 +1486,7 @@ function bind<DB>(
         ...dumpFields("insert", schema, Object.entries(autogen)),
       ];
       const query = insertSql(
-        schema.source,
+        source,
         values.map(([field]) => field),
         [values.map(([, value]) => value)],
         onConflict,
@@ -1496,7 +1498,7 @@ function bind<DB>(
         query,
         returnFields,
         { conflictNothing: options.onConflict === "nothing" },
-        schema.source,
+        source,
       );
       if (!result.ok) return result;
       return {
@@ -1520,6 +1522,7 @@ function bind<DB>(
       return { ok: false, changeset: putRepoAndAction(changeset, "update") };
 
     const schema = schemaOf(changeset.data, "update");
+    const source = getMeta(changeset.data)?.source ?? schema.source;
     const force = options.force === true;
     const filters = addPkFilter(
       changeset.filters,
@@ -1545,7 +1548,7 @@ function bind<DB>(
         (Object.keys(autogen).length > 0 && force)
       ) {
         const query = updateSql(
-          schema.source,
+          source,
           [
             ...dumpFields("update", schema, Object.entries(changes)),
             ...dumpFields("update", schema, Object.entries(autogen)),
@@ -1559,7 +1562,7 @@ function bind<DB>(
           query,
           returning,
           options,
-          schema.source,
+          source,
         );
         if (!result.ok) return result;
         values = result.values;
@@ -1582,6 +1585,7 @@ function bind<DB>(
       return { ok: false, changeset: putRepoAndAction(changeset, "delete") };
 
     const schema = schemaOf(changeset.data, "delete");
+    const source = getMeta(changeset.data)?.source ?? schema.source;
     const returning = returningFields(schema, options.returning);
     const current = putRepoAndAction(changeset, "delete");
 
@@ -1595,7 +1599,7 @@ function bind<DB>(
         schema,
       );
       const query = deleteSql(
-        schema.source,
+        source,
         dumpFields("delete", schema, Object.entries(filters)),
         returning,
       );
@@ -1605,7 +1609,7 @@ function bind<DB>(
         query,
         returning,
         options,
-        schema.source,
+        source,
       );
       if (!result.ok) return result;
       return {

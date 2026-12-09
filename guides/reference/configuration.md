@@ -60,16 +60,16 @@ const repo = createRepo<DB>({
 
 ## Pool and other options
 
-| Option          | Default                     | Meaning                                                                |
-| --------------- | --------------------------- | ---------------------------------------------------------------------- |
-| `poolSize`      | 10 (PostgreSQL), 1 (SQLite) | Connections the Repo keeps.                                            |
-| `queueTarget`   | 50                          | How long a query should wait for a connection, in ms.                  |
-| `queueInterval` | 2000                        | The window `queueTarget` is checked in, in ms.                         |
-| `idleInterval`  | 1000                        | How often idle connections are pinged, in ms.                          |
-| `idleLimit`     | `poolSize`                  | How many idle connections are pinged per interval.                     |
-| `maxLifetime`   | none                        | `[min, max]` ms after which a connection is closed and replaced.       |
-| `plugins`       |                             | Kysely plugins for `repo.kysely` and the queries the Repo runs.        |
-| `onQuery`       |                             | Called after every query with its SQL, params, duration and any error. |
+| Option          | Default                     | Meaning                                                                                                  |
+| --------------- | --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `poolSize`      | 10 (PostgreSQL), 1 (SQLite) | Connections the Repo keeps.                                                                              |
+| `queueTarget`   | 50                          | How long a query should wait for a connection, in ms.                                                    |
+| `queueInterval` | 2000                        | The window `queueTarget` is checked in, in ms.                                                           |
+| `idleInterval`  | 1000                        | How often idle connections are pinged, in ms.                                                            |
+| `idleLimit`     | `poolSize`                  | How many idle connections are pinged per interval.                                                       |
+| `maxLifetime`   | none                        | `[min, max]` ms after which a connection is closed and replaced.                                         |
+| `plugins`       |                             | Kysely plugins for `repo.kysely` and the queries the Repo runs.                                          |
+| `onQuery`       |                             | Called after every query, transaction statements included, with its SQL, params, duration and any error. |
 
 When every checkout in a `queueInterval` waits longer than `queueTarget`, requests waiting more than
 twice `queueTarget` fail with a `ConnectionError` instead of queueing on. On SQLite, queries wait
