@@ -74,6 +74,7 @@ import {
   SchemaMismatchError,
   StaleEntryError,
 } from "./errors.ts";
+import { emptyInListsPlugin } from "./in-lists.ts";
 import { hydrate, type JoinedAssociation, planJoins } from "./join-preload.ts";
 import type { DriverTypes, KyselyTable } from "./kysely.ts";
 import { Multi, type MultiResult, type Operation } from "./multi.ts";
@@ -866,7 +867,7 @@ export function createRepo<DB>(options: RepoConfig): Repo<DB> {
   );
   const db = new Kysely<DB>({
     dialect,
-    ...(config.plugins && { plugins: [...config.plugins] }),
+    plugins: [emptyInListsPlugin, ...(config.plugins ?? [])],
   });
   const executor = new Executor(db, {
     config,
@@ -1336,9 +1337,15 @@ function bind<DB>(
     onConflict: Sql | undefined,
     returning: readonly string[],
   ): CompiledSql {
+    if (header.length === 0 && rows.length > 1 && !adapter.defaultInValues)
+      throw new TypeError(
+        `${adapter.name} cannot insert several rows of only default values in one statement`,
+      );
     let query =
       header.length === 0
-        ? sql`INSERT INTO ${ident(source)} DEFAULT VALUES`
+        ? rows.length > 1
+          ? sql`INSERT INTO ${ident(source)} VALUES ${sql.splice(rows.map(() => sql`(DEFAULT)`))}`
+          : sql`INSERT INTO ${ident(source)} DEFAULT VALUES`
         : sql`INSERT INTO ${ident(source)} (${sql.splice(header.map(ident))}) VALUES ${sql.splice(
             rows.map((row) => sql`(${sql.splice(row)})`),
           )}`;
@@ -1381,7 +1388,7 @@ function bind<DB>(
         onConflict as UpdateAll<AnySchema>,
         "onConflict",
       );
-      if (conflictTarget === undefined) {
+      if (conflictTarget === undefined && adapter.upsertNeedsConflictTarget) {
         throw new TypeError(
           "the conflictTarget option is required when onConflict updates fields",
         );
@@ -1410,7 +1417,7 @@ function bind<DB>(
     }
     if (fields.length === 0)
       throw new TypeError("onConflict needs at least one field to replace");
-    if (conflictTarget === undefined) {
+    if (conflictTarget === undefined && adapter.upsertNeedsConflictTarget) {
       throw new TypeError(
         "the conflictTarget option is required when onConflict replaces fields",
       );

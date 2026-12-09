@@ -134,6 +134,10 @@ export interface Adapter {
   readonly rowLocks?: boolean;
   /** Whether an error aborts the transaction it happens in (PostgreSQL). */
   readonly abortsTransactionOnError?: boolean;
+  /** Whether an upsert that updates needs a conflict target (PostgreSQL). */
+  readonly upsertNeedsConflictTarget?: boolean;
+  /** Whether `VALUES` takes `DEFAULT`, so rows of defaults go in one insert (PostgreSQL). */
+  readonly defaultInValues?: boolean;
   /** Whether the driver has transaction modes (SQLite). */
   readonly transactionModes?: boolean;
   /**

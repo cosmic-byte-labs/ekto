@@ -34,3 +34,7 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   instead of returning `nil` or `:error`.
 - Preloads hold records: a preload query selects the related schema's columns, not a custom
   `select`.
+- A query that selects something other than a schema's records returns plain rows, as the driver
+  gives them: no type is loaded. Where Ecto gives `count(p.id)` or `type(x, :integer)` as an
+  integer, PostgreSQL's `bigint` and `numeric` come back as strings, and SQLite's datetimes as
+  text.

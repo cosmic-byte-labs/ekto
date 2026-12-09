@@ -276,6 +276,11 @@ function writes({ query, sql }: CompiledQuery): boolean {
   return query.kind === "RawNode" && /INSERT|DELETE|UPDATE/.test(sql);
 }
 
+/** Exqlite binds a datetime as ISO 8601 text; the drivers would not (NULL or a number). */
+function bindValue(value: unknown): unknown {
+  return value instanceof Date ? dumpValue("utcDatetime", value) : value;
+}
+
 /** One SQLite database, as an Exqlite connection. */
 class SqliteConnection implements DatabaseConnection {
   readonly #db: SqliteHandle;
@@ -285,7 +290,10 @@ class SqliteConnection implements DatabaseConnection {
   }
 
   async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
-    const rows = (await this.#db.all(compiled.sql, compiled.parameters)) as R[];
+    const rows = (await this.#db.all(
+      compiled.sql,
+      compiled.parameters.map(bindValue),
+    )) as R[];
     if (!writes(compiled)) return { rows };
     // Exqlite's num_rows for a write: sqlite3_changes(), on the same connection.
     const [result] = await this.#db.all("SELECT changes() AS changes", []);

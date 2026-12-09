@@ -236,7 +236,7 @@ async function getOrInsertTag(name: string) {
 While the above won't throw an error in case of conflicts, it also won't read anything back, so
 it will return a tag without an id. One solution is to force an update to happen in case of
 conflicts, even if the update is about setting the tag name to its current name. In such cases,
-ekto also requires the `conflictTarget` option to be given, which is the column (or a list
+PostgreSQL also requires the `conflictTarget` option to be given, which is the column (or a list
 of columns) we are expecting the conflict to happen:
 
 ```ts

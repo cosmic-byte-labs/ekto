@@ -320,6 +320,8 @@ export function postgres(): Adapter {
     defaultPoolSize: 10,
     arrayParameters: true,
     abortsTransactionOnError: true,
+    upsertNeedsConflictTarget: true,
+    defaultInValues: true,
     rowLocks: true,
     connect,
     ping,

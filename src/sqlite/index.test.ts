@@ -288,6 +288,17 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       assert.equal(loaded.token, user.token);
     });
 
+    test("binds a Date as ISO 8601 text, as Exqlite", async () => {
+      const user = await insertUser();
+      const at = new Date("2014-01-16T20:26:51Z");
+      await Repo.exec(
+        db.updateTable("users").set({ inserted_at: at as never }),
+      );
+      const row = await sqliteDb.get("SELECT inserted_at FROM users");
+      assert.equal(row.inserted_at, "2014-01-16T20:26:51Z");
+      assert.deepEqual((await Repo.getOrThrow(User, user.id)).inserted_at, at);
+    });
+
     test("updates and deletes", async () => {
       const user = await insertUser();
       const updated = await Repo.updateOrThrow(change(user, { admin: true }));

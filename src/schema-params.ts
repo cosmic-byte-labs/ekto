@@ -28,7 +28,8 @@ import {
   type ValueNode,
 } from "kysely";
 import { DeferredParam, type DumpParam } from "./assoc-join.ts";
-import type { AnySchema } from "./schema.ts";
+import type { AnyField, AnySchema } from "./schema.ts";
+import { CastError } from "./type.ts";
 
 const comparisons: ReadonlySet<string> = new Set([
   "=",
@@ -92,6 +93,15 @@ class SchemaParams extends OperationNodeTransformer {
       !comparisons.has((operator as OperatorNode).operator)
     ) {
       return result;
+    }
+    const op = (operator as OperatorNode).operator;
+    if (
+      (op === "in" || op === "not in") &&
+      rightOperand.kind === "ValueNode" &&
+      (rightOperand as ValueNode).value === null
+    ) {
+      const { type } = this.#schema.fields[field] as AnyField;
+      throw new CastError(["array", type.type], null);
     }
     const value = this.#dumpValues(field, rightOperand);
     return value === rightOperand ? result : { ...result, rightOperand: value };
