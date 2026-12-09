@@ -104,9 +104,11 @@ class User extends schema("users", { id: t.id() }) {
 }
 ```
 
-A `through` association is read only, and only preloaded: `repo.preload(users, "comments")`
+A `through` association is read only, and not joined: `repo.preload(users, "comments")`
 preloads `posts` and their `comments`, each with a query, and sets `comments` to the comments
-reached, each once. The associations on the way are loaded on the records too.
+reached, each once. The associations on the way are loaded on the records too. A query given
+to the preload refines the last of them, and `repo.assoc(users, "comments")` is the query of
+the comments reached.
 
 ## Checking schemas against the database
 

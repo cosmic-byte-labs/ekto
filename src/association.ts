@@ -520,8 +520,8 @@ export function directAssociation(
   if (reflection.through !== undefined) {
     throw new TypeError(
       `cannot ${doing} the association ${name} of ${schema.source}, which goes through ` +
-        `${reflection.through.join(", ")}: a through association is only preloaded, ` +
-        "with a query for each association it goes through; use those associations instead",
+        `${reflection.through.join(", ")}: a through association is not joined or built; ` +
+        "use the associations it goes through",
     );
   }
   return reflection;

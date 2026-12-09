@@ -21,7 +21,7 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   `preload({ author: joined("a") })`; `autoJoin()` adds the join itself.
 - `has_many :comments, through: [:posts, :comments]` is
   `hasMany(() => Comment, { through: ["posts", "comments"] })`: the related schema is given, and
-  it is preloaded but not joined.
+  it is preloaded and queried with `repo.assoc` but not joined.
 - Field options are an object: `field :name, :string, default: "x"` is
   `name: t.string({ default: "x" })`.
 - Migrations declare the primary key explicitly; `create(table(...))` adds no `id`.
@@ -32,3 +32,5 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
 - The sandbox is tied to a test or an async context instead of a process.
 - Field names in a changeset are typed, so `getField` and `fetchField` throw on an unknown one
   instead of returning `nil` or `:error`.
+- Preloads hold records: a preload query selects the related schema's columns, not a custom
+  `select`.

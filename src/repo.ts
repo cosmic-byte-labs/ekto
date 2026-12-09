@@ -778,6 +778,11 @@ export interface Repo<DB = any> {
     records: R | readonly R[],
     name: N,
   ): AssocQuery<DB, RelatedSchema<SchemaOf<R>, N>>;
+  /** The query of the records at the end of a list of associations, followed in turn. */
+  assoc<R extends object>(
+    records: R | readonly R[],
+    path: readonly [AssociationName<SchemaOf<R>>, ...string[]],
+  ): AssocQuery<DB, AnySchema>;
 
   /** Builds a loaded record from a raw database row (Ecto's `Repo.load/2`). */
   load<S extends AnySchema>(
@@ -2583,7 +2588,7 @@ function bind<DB>(
     transact: transact as Repo["transact"],
     preload: ((input: unknown, spec: unknown, options?: PreloadOptions) =>
       preload(preloadContext, input, spec, options)) as Repo["preload"],
-    assoc: ((input: unknown, name: string) =>
+    assoc: ((input: unknown, name: string | readonly string[]) =>
       assocQuery(preloadContext, input, name)) as unknown as Repo<DB>["assoc"],
     load: ((schema: AnySchema, row: Values) =>
       load(schema, row, loader)) as Repo["load"],

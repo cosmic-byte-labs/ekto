@@ -384,20 +384,22 @@ function expandThroughs(
     direct.delete(name);
     const reflection = association(schema, name);
     const how =
-      entry.query !== undefined
-        ? "a query"
-        : entry.loader !== undefined
-          ? "a loader"
-          : entry.join !== undefined
-            ? "a join"
-            : undefined;
+      entry.loader !== undefined
+        ? "a loader"
+        : entry.join !== undefined
+          ? "a join"
+          : undefined;
     if (how !== undefined) {
       directAssociation(schema, name, `preload with ${how} of its own`);
     }
     checkThrough(reflection);
     if (!throughs.includes(reflection)) throughs.push(reflection);
     const [first, ...rest] = reflection.through as readonly string[];
-    let nested = entry.nested;
+    // As Ecto, a query refines the last association on the way.
+    const last = rest.pop() as string;
+    let nested: Preloads = new Map([
+      [last, { query: entry.query, nested: entry.nested }],
+    ]);
     for (const hop of rest.reverse()) nested = new Map([[hop, { nested }]]);
     merge(direct, first as string, { nested });
   }
@@ -839,8 +841,10 @@ export function keyOf(value: unknown): unknown {
 export function assocQuery(
   context: PreloadContext,
   input: unknown,
-  name: string,
+  nameOrPath: string | readonly string[],
 ): AnyQuery {
+  const name =
+    typeof nameOrPath === "string" ? nameOrPath : nameOrPath.join(", ");
   if (input === null || input === undefined) {
     throw new TypeError(`cannot retrieve association ${name} for ${input}`);
   }
@@ -849,7 +853,11 @@ export function assocQuery(
     throw new TypeError(`cannot retrieve association ${name} for empty list`);
   }
   const schema = schemaOf(records[0]);
-  const reflection = directAssociation(schema, name, "build a query of");
+  // A through association, or a list of associations, is a chain of hops.
+  const [reflection, ...hops] = path(
+    schema,
+    typeof nameOrPath === "string" ? [nameOrPath] : nameOrPath,
+  ) as [Reflection, ...Reflection[]];
   const ids: unknown[] = [];
   const seen = new Set<unknown>();
   for (const record of records) {
@@ -871,11 +879,46 @@ export function assocQuery(
     ids.push(id);
   }
   const base = schemaQuery(reflection.related);
-  if (ids.length === 0) {
-    // `IN ()` is not valid SQL; no key matches nothing.
-    return base.where((eb) => eb.lit(false));
+  let query =
+    ids.length === 0
+      ? // `IN ()` is not valid SQL; no key matches nothing.
+        base.where((eb) => eb.lit(false))
+      : filter(context, reflection, base, ids, false);
+  for (const hop of hops) {
+    const { owner, related, relatedKey, join } = hop;
+    let keys = query.clearSelect().select(`${owner.source}.${hop.ownerKey}`);
+    if (join !== undefined) {
+      keys = context.db
+        .selectFrom(join.source)
+        .select(`${join.source}.${join.relatedKey}`)
+        .where(`${join.source}.${join.ownerKey}`, "in", keys);
+    }
+    query = conditions(
+      context,
+      hop,
+      schemaQuery(related).where(`${related.source}.${relatedKey}`, "in", keys),
+      related.source,
+    );
   }
-  return filter(context, reflection, base, ids, false);
+  return query;
+}
+
+/** The direct associations a list of associations goes through, nested through ones expanded. */
+function path(schema: AnySchema, names: readonly string[]): Reflection[] {
+  if (names.length === 0)
+    throw new TypeError("Repo.assoc needs at least one association");
+  const hops: Reflection[] = [];
+  let current = schema;
+  for (const name of names) {
+    const reflection = association(current, name);
+    if (reflection.through === undefined) hops.push(reflection);
+    else {
+      checkThrough(reflection);
+      hops.push(...path(current, reflection.through));
+    }
+    current = reflection.related;
+  }
+  return hops;
 }
 
 function schemaOf(record: unknown): AnySchema {

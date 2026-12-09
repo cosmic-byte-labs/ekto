@@ -331,8 +331,9 @@ const users = await repo.preload(await repo.all(User), {
 });
 ```
 
-A through association is read only and only preloaded. It takes no query, join or loader of its
-own, and `repo.assoc` and `joinAssoc` do not take it: use the associations it goes through.
+A through association is read only. A query given to its preload refines the last association it
+goes through. It takes no join or loader of its own, and `joinAssoc` does not take it: use the
+associations it goes through.
 
 ## A loader of your own
 

@@ -652,10 +652,10 @@ describe("through associations", () => {
   const Repo = dummyRepo();
   const reader = load(Reader, { id: 1, email: "a@x" });
 
-  test("are only preloaded, with the queries of their associations", async () => {
-    assert.throws(
-      () => Repo.assoc(reader, "comments"),
-      /cannot build a query of the association comments of pl_users, which goes through posts, comments: a through association is only preloaded/,
+  test("are preloaded and queried, but not built or joined", async () => {
+    assert.match(
+      Repo.toSql(Repo.assoc(reader, "comments")).sql,
+      /in \(select "pl_posts"\."id" from "pl_posts" where/,
     );
     assert.throws(
       () => buildAssoc(reader, "comments"),
@@ -671,10 +671,6 @@ describe("through associations", () => {
           queries<DB>().from(Reader, { preload: { comments: autoJoin() } }),
         ),
       /cannot preload with a join the association comments/,
-    );
-    await assert.rejects(
-      Repo.preload(reader, { comments: (q) => q }),
-      /cannot preload with a query of its own the association comments/,
     );
     await assert.rejects(
       Repo.preload(reader, { comments: customPreload(async () => []) }),
