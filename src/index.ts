@@ -78,6 +78,7 @@ export {
   isChangeset,
   type Key,
   type LengthOptions,
+  type Message,
   type MessageOptions,
   type NumberOptions,
   type PrepareFn,

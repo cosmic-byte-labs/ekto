@@ -30,3 +30,5 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
   records are inserted on their own, usually as steps of a `Multi`.
 - Field names are column names; there is no `:source` renaming and no schema prefixes yet.
 - The sandbox is tied to a test or an async context instead of a process.
+- Field names in a changeset are typed, so `getField` and `fetchField` throw on an unknown one
+  instead of returning `nil` or `:error`.

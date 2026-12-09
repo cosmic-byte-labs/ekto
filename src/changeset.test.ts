@@ -99,8 +99,8 @@ describe("cast", () => {
     const cs = cast(User.new(), { age: "x", email: 1 }, ["email", "age"]);
     assert.equal(cs.valid, false);
     assert.deepEqual(errorsOf(cs), [
-      ["age", "is invalid", { validation: "cast", type: "integer" }],
       ["email", "is invalid", { validation: "cast", type: "string" }],
+      ["age", "is invalid", { validation: "cast", type: "integer" }],
     ]);
     assert.deepEqual(cs.changes, {});
   });

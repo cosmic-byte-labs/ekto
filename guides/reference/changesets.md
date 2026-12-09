@@ -89,6 +89,8 @@ const cs = cast(Post.new(), params, ["title", "body", "status"])
   .uniqueConstraint("title");
 ```
 
+As in Ecto, a message can carry metadata for the error: `{ message: ["%{name} is blank", { name: "title" }] }`.
+
 `pipe(fn)` is `fn(changeset)`, and nothing more: a step is a plain function, to be tested and
 shared like any other. A step that takes options is a function that returns the step, such as
 a `maxWords(field, max)` of yours: `.pipe(maxWords("title", 12))`.

@@ -47,6 +47,8 @@ import {
   CastError,
   castValue,
   compareDecimal,
+  decimal as decimalType,
+  deepEqual,
   equalValues,
   isPlainObject,
   type PrimitiveType,
@@ -191,7 +193,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
       action: this.action,
       changes,
       errors: this.errors,
-      data: this.data,
+      data: inspectData(this.data),
       valid: this.valid,
     };
   }
@@ -205,7 +207,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
     ensureField(this, field);
     return Object.hasOwn(this.changes, field)
       ? (this.changes[field] as D[K])
-      : this.data[field];
+      : dataField(this.data, field);
   }
 
   /** The change for `field`, or `undefined` if it is unchanged (Ecto's `get_change`). */
@@ -224,7 +226,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
     ensureField(this, field);
     return Object.hasOwn(this.changes, field)
       ? { from: "changes", value: this.changes[field] as D[K] }
-      : { from: "data", value: this.data[field] };
+      : { from: "data", value: dataField(this.data, field) };
   }
 
   /**
@@ -248,7 +250,9 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   fieldMissing(field: Key<D>): boolean {
     const value = this.getField(field);
     return (
-      value === null || value === undefined || this.emptyValues.includes(value)
+      value === null ||
+      value === undefined ||
+      this.emptyValues.some((empty) => deepEqual(empty, value))
     );
   }
 
@@ -314,7 +318,11 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
 
   /** The data with the changes applied, whether valid or not (Ecto's `apply_changes`). */
   applyChanges(): D {
-    const applied = { ...this.data, ...this.changes } as D;
+    const applied = Object.assign(
+      Object.create(Object.getPrototypeOf(this.data)),
+      this.data,
+      this.changes,
+    ) as D;
     // Keep the record's metadata (and its redacting inspect), which spreading drops.
     for (const key of Object.getOwnPropertySymbols(this.data)) {
       const descriptor = Object.getOwnPropertyDescriptor(this.data, key);
@@ -330,6 +338,10 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
    * written, such as search forms.
    */
   applyAction(action: Action): ApplyResult<D> {
+    if (typeof action !== "string")
+      throw new TypeError(
+        `expected action to be a string, got: ${String(action)}`,
+      );
     if (this.valid) return { ok: true, value: this.applyChanges() };
     return { ok: false, changeset: update(this, { action }) };
   }
@@ -628,6 +640,14 @@ function update<D extends object>(
   return new Changeset<D>({ ...changeset, ...patch });
 }
 
+/** As Ecto, a record shows as `#source<>`; plain data shows in full. */
+function inspectData(data: object): unknown {
+  const source = getMeta(data)?.source;
+  return source === undefined
+    ? data
+    : { [inspectCustom]: () => `#${source}<>` };
+}
+
 function redactedFields(data: object): readonly string[] {
   return getMeta(data)?.schema.redactFields ?? [];
 }
@@ -673,6 +693,14 @@ function emptyChangeset<D extends object>(data: D, types: Types): Changeset<D> {
   });
 }
 
+function dataField<D extends object, K extends Key<D>>(
+  data: D,
+  field: K,
+): D[K] {
+  // As Ecto's Map.get, a field the data lacks reads as null.
+  return (field in data ? data[field] : null) as D[K];
+}
+
 function ensureField(changeset: AnyChangeset, field: string): Type<unknown> {
   const type = changeset.types[field];
   if (!type) {
@@ -712,13 +740,12 @@ export function schemaless<
   data: Partial<SchemalessData<T>> = {},
 ): Changeset<SchemalessData<T>> {
   const resolved: Record<string, Type<unknown>> = {};
-  const full: Record<string, unknown> = {};
   for (const [name, type] of Object.entries(types)) {
     resolved[name] =
       type instanceof Field ? type.type : (type as Type<unknown>);
-    full[name] = (data as Record<string, unknown>)[name] ?? null;
   }
-  return emptyChangeset(full as SchemalessData<T>, Object.freeze(resolved));
+  // As Ecto's {data, types}, the data is kept as given.
+  return emptyChangeset(data as SchemalessData<T>, Object.freeze(resolved));
 }
 
 // ---------------------------------------------------------------------------
@@ -754,7 +781,7 @@ export function cast<D extends object>(
   permitted: readonly Key<D>[],
   options: CastOptions = {},
 ): Changeset<D> {
-  if (!isPlainObject(params)) {
+  if (!isPlainObject(params) || getMeta(params)) {
     throw new CastError("map", params, "expected params to be a plain object");
   }
   const base = isChangeset(data) ? data : emptyChangeset(data, typesOf(data));
@@ -788,7 +815,7 @@ export function cast<D extends object>(
       };
       const message =
         options.message?.(field, meta) ?? result.message ?? "is invalid";
-      errors.unshift({ field, message, meta });
+      errors.push({ field, message, meta });
     }
   }
 
@@ -814,7 +841,10 @@ function isEmpty(
   // Ecto.Type.trim/2: strings are compared without leading whitespace.
   const trimmed =
     typeof value === "string" && type !== "binary" ? value.trimStart() : value;
-  return emptyValues.some((empty) => Object.is(empty, trimmed));
+  // An empty binary is Elixir's "".
+  if (trimmed instanceof Uint8Array && trimmed.length === 0)
+    return emptyValues.includes("");
+  return emptyValues.some((empty) => deepEqual(empty, trimmed));
 }
 
 function filterEmpty(
@@ -912,8 +942,20 @@ export class InvalidChangesetError extends Error {
     const errors = changeset.errors
       .map((e) => `${e.field}: ${e.message}`)
       .join(", ");
+    const redact = new Set(redactedFields(changeset.data));
+    // As Ecto's message, show the changes and params, redacted fields hidden.
+    const show = (values: object | null) =>
+      `{ ${Object.entries(values ?? {})
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, value]) => {
+          const shown = redact.has(key) ? "**redacted**" : value;
+          return `${key}: ${typeof shown === "string" ? JSON.stringify(shown) : String(shown)}`;
+        })
+        .join(", ")} }`;
     super(
-      `could not perform ${action} because changeset is invalid: ${errors}`,
+      `could not perform ${action} because changeset is invalid: ${errors}\n\n` +
+        `Applied changes\n\n    ${show(changeset.changes)}\n\n` +
+        `Params\n\n    ${show(changeset.params)}`,
     );
     this.name = "InvalidChangesetError";
     this.action = action;
@@ -950,9 +992,23 @@ export function interpolate(
 // Validations
 // ---------------------------------------------------------------------------
 
+/** An error message, or a message and metadata to add to the error (Ecto's `{message, keys}`). */
+export type Message = string | readonly [message: string, meta: ErrorMeta];
+
 export interface MessageOptions {
   /** Replaces the default error message. */
-  readonly message?: string;
+  readonly message?: Message;
+}
+
+function messageOf(
+  options: MessageOptions,
+  fallback: string,
+  meta: ErrorMeta,
+): [string, ErrorMeta] {
+  const { message = fallback } = options;
+  return typeof message === "string"
+    ? [message, meta]
+    : [message[0], { ...meta, ...message[1] }];
 }
 
 /** An error returned by a `validateChange` validator: `[field, message]` or `[field, message, meta]`. */
@@ -997,7 +1053,7 @@ function errorFor(
   message: string,
   meta: ErrorMeta,
 ): ValidatorError {
-  return [field, options.message ?? message, meta];
+  return [field, ...messageOf(options, message, meta)];
 }
 
 function validateRequiredImpl(
@@ -1022,11 +1078,12 @@ function validateRequiredImpl(
     changes,
     required,
     errors: [
-      ...missing.map((field) => ({
-        field,
-        message: options.message ?? "can't be blank",
-        meta: { validation: "required" },
-      })),
+      ...missing.map((field) => {
+        const [message, meta] = messageOf(options, "can't be blank", {
+          validation: "required",
+        });
+        return { field, message, meta };
+      }),
       ...changeset.errors,
     ],
     valid: false,
@@ -1120,7 +1177,12 @@ function validateSubsetImpl(
   options: MessageOptions = {},
 ): AnyChangeset {
   const type = ensureField(changeset, field);
-  const element = (type as Partial<ArrayType<unknown>>).of;
+  // As Ecto, a custom type stored as an array is checked by its elements.
+  const element: Type<unknown> | undefined =
+    (type as Partial<ArrayType<unknown>>).of ??
+    (Array.isArray(type.type) && type.type[0] === "array"
+      ? { ...type, equal: undefined }
+      : undefined);
   if (!element)
     throw new TypeError(`validateSubset expects ${field} to be an array field`);
   return validateChangeImpl(
@@ -1270,6 +1332,13 @@ function compareNumbers(
   return compareDecimal(String(value), String(target));
 }
 
+function isNumeric(value: unknown): value is number | string {
+  return (
+    typeof value === "number" ||
+    (typeof value === "string" && castValue(decimalType, value).ok)
+  );
+}
+
 function validateNumberImpl(
   changeset: AnyChangeset,
   field: string,
@@ -1287,13 +1356,18 @@ function validateNumberImpl(
     field,
     { field, validation: "number", options },
     (_, value) => {
-      if (typeof value !== "number" && typeof value !== "string") {
+      if (!isNumeric(value)) {
         throw new TypeError(
-          `expected field ${field} to be a number or decimal, got: ${String(value)}`,
+          `expected field ${field} to be a decimal, integer, or float, got: ${String(value)}`,
         );
       }
       for (const [kind, target] of Object.entries(options)) {
         if (kind === "message" || target === undefined) continue;
+        if (!isNumeric(target)) {
+          throw new TypeError(
+            `expected option ${kind} to be a decimal, integer, or float, got: ${String(target)}`,
+          );
+        }
         const [passes, message] =
           NUMBER_VALIDATORS[kind as keyof typeof NUMBER_VALIDATORS];
         if (!passes(compareNumbers(value, target as number | string))) {
@@ -1322,22 +1396,18 @@ function validateConfirmationImpl(
   let errors: ChangesetError[] = [];
   if (Object.hasOwn(params, confirmation)) {
     if (params[confirmation] !== params[field]) {
-      errors = [
-        {
-          field: confirmation,
-          message: options.message ?? "does not match confirmation",
-          meta: { validation: "confirmation" },
-        },
-      ];
+      const [message, meta] = messageOf(
+        options,
+        "does not match confirmation",
+        { validation: "confirmation" },
+      );
+      errors = [{ field: confirmation, message, meta }];
     }
   } else if (options.required) {
-    errors = [
-      {
-        field: confirmation,
-        message: options.message ?? "can't be blank",
-        meta: { validation: "required" },
-      },
-    ];
+    const [message, meta] = messageOf(options, "can't be blank", {
+      validation: "required",
+    });
+    errors = [{ field: confirmation, message, meta }];
   }
   return update(changeset, {
     validations: [
@@ -1358,15 +1428,10 @@ function validateAcceptanceImpl(
   // Like Ecto, nothing to check without params.
   const cast = params === null ? null : castValue(booleanType, params[field]);
   const accepted = cast === null || (cast.ok && cast.value === true);
-  const errors: ChangesetError[] = accepted
-    ? []
-    : [
-        {
-          field,
-          message: options.message ?? "must be accepted",
-          meta: { validation: "acceptance" },
-        },
-      ];
+  const [message, meta] = messageOf(options, "must be accepted", {
+    validation: "acceptance",
+  });
+  const errors: ChangesetError[] = accepted ? [] : [{ field, message, meta }];
   return update(changeset, {
     validations: [
       { field, validation: "acceptance", options },
@@ -1443,7 +1508,9 @@ function validateWithImpl(
 // Constraints
 // ---------------------------------------------------------------------------
 
-export interface ConstraintOptions extends MessageOptions {
+export interface ConstraintOptions {
+  /** Replaces the default error message. */
+  readonly message?: string;
   /** The constraint name, when it differs from the conventional one. */
   readonly name?: string | RegExp;
   /** How `name` is matched against the database's constraint name (default `"exact"`). */
@@ -1469,6 +1536,11 @@ function addConstraint(
   errorMessage: string,
   errorType: string,
 ): AnyChangeset {
+  if (!["exact", "suffix", "prefix"].includes(match)) {
+    throw new TypeError(
+      `invalid match type: ${match}. Allowed match types: exact, suffix, prefix`,
+    );
+  }
   if (name instanceof RegExp && match !== "exact") {
     throw new TypeError(
       `a RegExp constraint only allows match "exact", got: ${match}`,
