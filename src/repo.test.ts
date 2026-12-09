@@ -1354,56 +1354,90 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       );
     });
 
-    test("nested transactions use savepoints", async () => {
+    test("a failed nested transaction makes the outer one roll back, as Ecto", async () => {
       const result = await Repo.transact(async (tx) => {
         await tx.insertOrThrow(
           userChangeset(User.new(), { email: "ann@example.com" }),
         );
         const inner = await tx.transact(async (tx2) => {
-          assert.notEqual(tx2, tx);
           await tx2.insertOrThrow(
             userChangeset(User.new(), { email: "bob@example.com" }),
           );
-          return { ok: false } as const;
+          return { ok: false, error: "inner" } as const;
         });
-        assert.ok(!inner.ok);
-        assert.equal((await tx.all(User)).length, 1);
-        await assert.rejects(
-          tx.transact(async () => {
-            throw new Error("inner");
-          }),
-          /inner/,
-        );
+        assert.deepEqual(inner, { ok: false, error: "inner" });
+        await assert.rejects(tx.all(User), /transaction rolling back/);
         return { ok: true } as const;
       });
-      assert.ok(result.ok);
-      assert.deepEqual(
-        (await Repo.all(User)).map((u) => u.email),
-        ["ann@example.com"],
+      assert.deepEqual(result, { ok: false, error: "rollback" });
+      assert.equal(await count(), 0);
+
+      await assert.rejects(
+        Repo.transact(async (tx) => {
+          await tx
+            .transact(async () => {
+              throw new Error("inner");
+            })
+            .catch(() => {});
+          return tx.all(User).then(() => ({ ok: true }) as const);
+        }),
+        /transaction rolling back/,
       );
     });
 
-    test("prepare functions in a transaction use a savepoint", async () => {
-      await Repo.transact(async (tx) => {
+    test("a write with prepare functions that asks for a savepoint rolls back alone", async () => {
+      const result = await Repo.transact(async (tx) => {
         const user = await tx.insertOrThrow(
           userChangeset(User.new(), { email: "ann@example.com" }),
         );
-        const result = await tx.update(
+        const updated = await tx.update(
           change(user, { name: "x" }).prepareChanges(async (cs) => {
-            const inner = cs.repo as Repo;
-            assert.notEqual(inner, tx);
-            assert.ok(inner.inTransaction);
-            await inner.insertOrThrow(
+            await (cs.repo as Repo).insertOrThrow(
               userChangeset(User.new(), { email: "bob@example.com" }),
             );
             return cs.addError("name", "is bad");
           }),
+          { savepoint: true },
         );
-        assert.ok(!result.ok);
+        assert.ok(!updated.ok);
         assert.equal((await tx.all(User)).length, 1);
         return { ok: true } as const;
       });
+      assert.ok(result.ok);
       assert.equal(await count(), 1);
+    });
+
+    test("a nested transaction that succeeds commits with the outer one", async () => {
+      const result = await Repo.transact(async (tx) => {
+        const inner = await tx.transact(async (tx2) => {
+          await tx2.insertOrThrow(
+            userChangeset(User.new(), { email: "bob@example.com" }),
+          );
+          return { ok: true } as const;
+        });
+        assert.ok(inner.ok);
+        return { ok: true } as const;
+      });
+      assert.ok(result.ok);
+      assert.equal(await count(), 1);
+    });
+
+    test("a write with prepare functions that fails in a transaction rolls it back", async () => {
+      const result = await Repo.transact(async (tx) => {
+        const user = await tx.insertOrThrow(
+          userChangeset(User.new(), { email: "ann@example.com" }),
+        );
+        const updated = await tx.update(
+          change(user, { name: "x" }).prepareChanges(async (cs) => {
+            assert.ok((cs.repo as Repo).inTransaction);
+            return cs.addError("name", "is bad");
+          }),
+        );
+        assert.ok(!updated.ok);
+        return { ok: true } as const;
+      });
+      assert.deepEqual(result, { ok: false, error: "rollback" });
+      assert.equal(await count(), 0);
     });
   });
 

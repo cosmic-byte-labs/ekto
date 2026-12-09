@@ -303,6 +303,8 @@ export class Executor<DB = unknown> {
    */
   readonly #base: number;
   readonly #mode: TransactionMode | undefined;
+  /** Shared by the executors of one transaction: set when a nested one fails. */
+  readonly #state: { rollingBack: boolean };
 
   constructor(
     db: Kysely<DB>,
@@ -310,12 +312,14 @@ export class Executor<DB = unknown> {
     depth = 0,
     base = 0,
     mode: TransactionMode | undefined = undefined,
+    state = { rollingBack: false },
   ) {
     this.db = db;
     this.context = context;
     this.#depth = depth;
     this.#base = base;
     this.#mode = mode;
+    this.#state = state;
   }
 
   /** The mode of the transaction this executor is in, if the adapter has modes. */
@@ -383,20 +387,24 @@ export class Executor<DB = unknown> {
     let inherited = this.#mode;
     if (fallback !== undefined) {
       if (!this.inTransaction) inherited = mode ?? fallback;
-      else if (mode === "immediate" && inherited !== "immediate")
-        throw new Error(
-          'cannot start an "immediate" transaction inside a "deferred" one: ' +
-            "the outer transaction has begun and cannot take the write lock " +
-            'now. Give { mode: "immediate" } to the outermost Repo.transact',
-        );
+      else this.#checkNestedMode(mode);
     }
     const name = `ekto_savepoint_${depth}`;
     const trx = this.db as ControlledTransaction<DB>;
     const savepoint = await this.#report(`SAVEPOINT ${name}`, () =>
       trx.savepoint(name).execute(),
     );
+    // A savepoint the code sees as its transaction (in the sandbox) has a state of its own.
+    const state = this.inTransaction ? this.#state : { rollingBack: false };
     return {
-      executor: new Executor(savepoint, this.context, depth, base, inherited),
+      executor: new Executor(
+        savepoint,
+        this.context,
+        depth,
+        base,
+        inherited,
+        state,
+      ),
       end: (ok) =>
         this.#report(
           ok ? `RELEASE SAVEPOINT ${name}` : `ROLLBACK TO SAVEPOINT ${name}`,
@@ -442,6 +450,10 @@ export class Executor<DB = unknown> {
       ? query
       : CompiledQuery.raw(query.sql, [...(query as CompiledSql).params]);
     this.#checkConnectionIsFree();
+    if (this.#state.rollingBack && this.inTransaction)
+      throw new Error(
+        "transaction rolling back: a transaction inside it failed, so it can only roll back",
+      );
     const start = performance.now();
     let error: unknown;
     try {
@@ -468,17 +480,42 @@ export class Executor<DB = unknown> {
     }
   }
 
+  /** A transaction inside another has its mode: it cannot ask for `immediate` late. */
+  #checkNestedMode(mode: TransactionMode | undefined): void {
+    if (mode === "immediate" && this.#mode !== "immediate")
+      throw new Error(
+        'cannot start an "immediate" transaction inside a "deferred" one: ' +
+          "the outer transaction has begun and cannot take the write lock " +
+          'now. Give { mode: "immediate" } to the outermost Repo.transact',
+      );
+  }
+
   /**
-   * Runs `fn` with an executor in a new transaction, or in a savepoint when
-   * this one is already in a transaction. Commits (or releases the
-   * savepoint) when `commit(result)` holds, rolls back otherwise, and rolls
-   * back and rethrows when `fn` throws.
+   * Runs `fn` with an executor in a new transaction. Commits when
+   * `commit(result)` holds, rolls back otherwise, and rolls back and
+   * rethrows when `fn` throws. Inside a transaction, as Ecto, `fn` runs in
+   * it, and failing marks it as rolling back: its queries then throw, and
+   * it ends with `rolledBack()`. With `savepoint`, it runs in a savepoint
+   * instead, which a failure rolls back alone.
    */
   async transaction<T>(
     fn: (executor: Executor<DB>) => Promise<T>,
     commit: (result: T) => boolean,
     mode: TransactionMode | undefined = undefined,
+    options: { savepoint?: boolean; rolledBack?: () => T } = {},
   ): Promise<T> {
+    if (this.inTransaction && !options.savepoint) {
+      if (this.context.transactionMode !== undefined)
+        this.#checkNestedMode(mode);
+      try {
+        const result = await fn(this);
+        if (!commit(result)) this.#state.rollingBack = true;
+        return result;
+      } catch (error) {
+        this.#state.rollingBack = true;
+        throw error;
+      }
+    }
     const { executor, end: done } = await this.begin(false, mode);
     let result: T;
     const held =
@@ -502,7 +539,9 @@ export class Executor<DB = unknown> {
       throw error;
     }
     if (held) held.open = false;
-    await done(commit(result));
-    return result;
+    const ok = commit(result);
+    const doomed = executor.#state.rollingBack;
+    await done(ok && !doomed);
+    return ok && doomed && options.rolledBack ? options.rolledBack() : result;
   }
 }

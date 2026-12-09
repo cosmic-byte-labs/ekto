@@ -8,7 +8,13 @@ group: Reference
 
 `repo.transact(fn)` runs `fn` with `tx`, a Repo bound to the transaction. Return
 `{ ok: true, ... }` to commit and `{ ok: false, ... }` to roll back; either is returned. A thrown
-error rolls back and is rethrown. Nested calls use savepoints.
+error rolls back and is rethrown.
+
+As in Ecto, a `transact` inside another runs in the outer transaction. When it fails, by throwing
+or returning `{ ok: false }`, the outer transaction can only roll back: its later queries throw
+"transaction rolling back", and when its function returns `{ ok: true }` the transaction rolls back
+anyway and `transact` returns `{ ok: false, error: "rollback" }`. To undo part of a transaction
+and carry on, give the write [`{ savepoint: true }`](#carrying-on-after-a-failed-write) instead.
 
 Use `tx` inside the function, not `repo`: `repo` runs its queries on another connection, outside the
 transaction. A Repo with one connection, as on SQLite, has no other and throws.
@@ -122,7 +128,7 @@ that driver does. Keep `busyTimeout` short there, or use the default driver.
 transactions started on `repo.kysely` and for migrations; `{ mode: "deferred" }` then opts one
 transaction out.
 
-A transaction inside another is a savepoint and has the outer one's mode. Asking for `immediate`
+A transaction inside another has the outer one's mode. Asking for `immediate`
 inside a `deferred` transaction throws, as the outer transaction has begun and can no longer take
 the lock first: give the mode to the outermost `transact`. In the
 [test sandbox](../testing/testing-with-ekto.md), where every transaction of the code under test is

@@ -1059,8 +1059,9 @@ function bind<DB>(
   /**
    * Runs a write in a transaction when it has prepare functions, rolling
    * back when it fails (Ecto's `wrap_in_transaction`). In a transaction
-   * already, a savepoint is used. The prepare functions get the
-   * transaction's Repo as `changeset.repo`, and `fn` its `applyWrite`.
+   * already, it runs in it, and failing rolls it back, unless the write asks
+   * for a savepoint. The prepare functions get the transaction's Repo as
+   * `changeset.repo`, and `fn` its `applyWrite`.
    *
    * Where an error aborts the transaction, a write also gets a savepoint
    * when it asks for one, or runs directly on the test sandbox.
@@ -1071,10 +1072,11 @@ function bind<DB>(
     fn: (changeset: AnyChangeset, apply: ApplyWrite) => Promise<WriteResult<D>>,
   ): Promise<WriteResult<D>> {
     const prepares = changeset.prepare.length > 0;
+    const asked = options.savepoint === true && executor.inTransaction;
     const savepoint =
-      adapter.abortsTransactionOnError === true &&
-      (executor.onSandbox ||
-        (options.savepoint === true && executor.inTransaction));
+      (adapter.abortsTransactionOnError === true &&
+        (executor.onSandbox || asked)) ||
+      (prepares && asked);
     if (!prepares && !savepoint) return fn(changeset, applyWrite);
     return executor.transaction(
       (child) => {
@@ -1087,6 +1089,8 @@ function bind<DB>(
         );
       },
       (result) => result.ok,
+      undefined,
+      { savepoint },
     );
   }
 
@@ -2346,6 +2350,7 @@ function bind<DB>(
       },
       (result) => result.ok,
       mode,
+      { rolledBack: () => ({ ok: false, error: "rollback" }) },
     );
   }
 
@@ -2360,6 +2365,14 @@ function bind<DB>(
       (child) => runOperations(bind(adapter, child).repo, operations, {}),
       (result) => result.ok,
       mode,
+      {
+        rolledBack: () => ({
+          ok: false,
+          step: "",
+          error: "rollback",
+          changesSoFar: {},
+        }),
+      },
     );
   }
 

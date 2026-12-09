@@ -364,8 +364,8 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
       );
     });
 
-    test("transactions and savepoints roll back", async () => {
-      await Repo.transact(async (tx) => {
+    test("a failed nested transaction rolls back the outer one", async () => {
+      const result = await Repo.transact(async (tx) => {
         await tx.insertOrThrow(
           userChangeset(User.new(), { email: "kept@example.com" }),
         );
@@ -380,8 +380,8 @@ for (const driver of ["sqlite3", "node:sqlite"] as const)
         );
         return { ok: true } as const;
       });
-      const emails = (await Repo.all(User)).map((u) => u.email);
-      assert.deepEqual(emails, ["kept@example.com"]);
+      assert.deepEqual(result, { ok: false, error: "rollback" });
+      assert.deepEqual(await Repo.all(User), []);
     });
 
     test("insertAll with upserts, and preloads", async () => {

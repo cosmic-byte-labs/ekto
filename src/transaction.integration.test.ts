@@ -194,9 +194,7 @@ for (const backend of backends)
       );
     });
 
-    test("nested transaction partial rollback", {
-      todo: "differs from Ecto: a failed nested transact rolls back only its savepoint; the outer transaction carries on and can commit",
-    }, async () => {
+    test("nested transaction partial rollback", async () => {
       const result = await PoolRepo.transact(async (tx) => {
         const e1 = await tx.insertOrThrow(Trans.new({ num: 3 }));
         assert.deepEqual(await tx.all(Trans), [e1]);
@@ -232,9 +230,7 @@ for (const backend of backends)
       assert.deepEqual(await TestRepo.all(Trans), []);
     });
 
-    test("manual rollback bubbles up on nested transaction", {
-      todo: "differs from Ecto: a nested transact returning { ok: false } rolls back only its savepoint; the outer transaction carries on and can commit",
-    }, async () => {
+    test("manual rollback bubbles up on nested transaction", async () => {
       const result = await PoolRepo.transact(async (tx) => {
         const e = await tx.insertOrThrow(Trans.new({ num: 7 }));
         assert.deepEqual(await tx.all(Trans), [e]);
