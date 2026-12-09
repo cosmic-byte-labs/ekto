@@ -56,6 +56,8 @@ export type CastResult<T> =
 export interface Type<T, P extends PrimitiveType = PrimitiveType> {
   /** The primitive type the adapter stores this type as (Ecto's `type/0`). */
   readonly type: P;
+  /** The type's name in `CastError` messages; defaults to the primitive type. */
+  readonly name?: string;
   cast(value: unknown): CastResult<T>;
   load(value: unknown): CastResult<T>;
   dump(value: unknown): CastResult<unknown>;
@@ -128,7 +130,16 @@ export function castValue<T>(
 /** Like `castValue`, but throws `CastError` instead of returning an error. */
 export function castValueOrThrow<T>(type: Type<T>, value: unknown): T | null {
   const result = castValue(type, value);
-  if (!result.ok) throw new CastError(type.type, value, result.message);
+  if (!result.ok) {
+    throw new CastError(
+      type.type,
+      value,
+      result.message ??
+        (type.name === undefined
+          ? undefined
+          : `cannot cast ${describe(value)} to ${type.name}`),
+    );
+  }
   return result.value;
 }
 
@@ -287,14 +298,22 @@ export const decimal: Type<string, "decimal"> = {
   cast: sameDecimal,
   load: sameDecimal,
   dump: sameDecimal,
-  equal: (a, b) => compareDecimal(a, b) === 0,
+  // As Ecto, a decimal is never equal to a number.
+  equal: (a, b) =>
+    typeof a === "string" &&
+    typeof b === "string" &&
+    compareDecimal(a, b) === 0,
 };
 
 function sameDecimal(value: unknown): CastResult<string> {
   if (typeof value === "string")
     return DECIMAL.test(value) ? ok(value) : error();
-  if (typeof value === "number")
-    return Number.isFinite(value) ? ok(String(value)) : error();
+  if (typeof value === "number") {
+    // Ecto raises for NaN and infinite decimals rather than storing them.
+    if (!Number.isFinite(value))
+      throw new TypeError(`${value} is not allowed for type decimal`);
+    return ok(String(value));
+  }
   if (typeof value === "bigint") return ok(value.toString());
   return error();
 }
@@ -443,10 +462,14 @@ export function generateUuid(): string {
 
 // Dates and times --------------------------------------------------------------
 
-const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const TIME = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
+const DATE = /^(-?\d{4})-(\d{2})-(\d{2})$/;
+const SHORT_TIME = /^(\d{2}):(\d{2})$/;
+// As Elixir's Time.from_iso8601: an optional T, and an offset that is ignored.
+const TIME =
+  /^T?(\d{2}):(\d{2}):(\d{2})(?:[.,](\d+))?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+const STORED_TIME = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
 const DATETIME =
-  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?$/i;
+  /^(-?\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?$/i;
 
 function isLeapYear(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
@@ -472,14 +495,88 @@ function validDate(year: number, month: number, day: number): boolean {
 }
 
 function validTime(hour: number, minute: number, second: number): boolean {
-  return hour <= 23 && minute <= 59 && second <= 59;
+  return (
+    hour >= 0 &&
+    hour <= 23 &&
+    minute >= 0 &&
+    minute <= 59 &&
+    second >= 0 &&
+    second <= 59
+  );
 }
 
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 function formatDate(year: number, month: number, day: number): string {
-  return `${pad(year, 4)}-${pad(month)}-${pad(day)}`;
+  return `${year < 0 ? "-" : ""}${pad(Math.abs(year), 4)}-${pad(month)}-${pad(day)}`;
 }
+
+function formatTime(hour: number, minute: number, second: number): string {
+  return `${pad(hour)}:${pad(minute)}:${pad(second)}`;
+}
+
+/** Milliseconds since the epoch of a UTC wall time, for any year. */
+function utcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+  ms = 0,
+): number {
+  const date = new Date(Date.UTC(2000, 0, 1, hour, minute, second, ms));
+  // Date.UTC reads years 0–99 as 1900–1999.
+  date.setUTCFullYear(year, month - 1, day);
+  return date.getTime();
+}
+
+// Dates and times from maps of parts, as form inputs send them -----------------
+
+const isEmpty = (value: unknown) =>
+  value === "" || value === null || value === undefined;
+
+/** Ecto's to_i: an integer, or a string of one. */
+function toInt(value: unknown): number | null {
+  if (Number.isInteger(value)) return value as number;
+  if (typeof value === "string" && value.length < 32 && INTEGER.test(value))
+    return Number(value);
+  return null;
+}
+
+const has = (map: object, keys: readonly string[]) =>
+  keys.every((key) => Object.hasOwn(map, key));
+
+type DateParts = [year: number, month: number, day: number];
+type TimeParts = [hour: number, minute: number, second: number, ms: number];
+
+function castDateParts(
+  map: Record<string, unknown>,
+): CastResult<DateParts | null> {
+  if (!has(map, ["year", "month", "day"])) return error();
+  if (isEmpty(map.year) && isEmpty(map.month) && isEmpty(map.day))
+    return ok(null);
+  const [year, month, day] = [map.year, map.month, map.day].map(toInt);
+  if (year == null || month == null || day == null) return error();
+  return validDate(year, month, day) ? ok([year, month, day]) : error();
+}
+
+function castTimeParts(
+  map: Record<string, unknown>,
+): CastResult<TimeParts | null> {
+  if (!has(map, ["hour", "minute"])) return error();
+  if (isEmpty(map.hour) && isEmpty(map.minute)) return ok(null);
+  const hour = toInt(map.hour);
+  const minute = toInt(map.minute);
+  const second = toInt(map.second) ?? 0;
+  const usec = toInt(map.microsecond) ?? 0;
+  if (hour === null || minute === null) return error();
+  if (!validTime(hour, minute, second) || usec < 0 || usec > 999_999)
+    return error();
+  return ok([hour, minute, second, Math.floor(usec / 1000)]);
+}
+
+// Dates ----------------------------------------------------------------------------
 
 function castDate(value: unknown): CastResult<string> {
   if (value instanceof Date) {
@@ -492,31 +589,28 @@ function castDate(value: unknown): CastResult<string> {
       ),
     );
   }
+  if (isPlainObject(value)) {
+    const parts = castDateParts(value);
+    if (!parts.ok || parts.value === null) return parts as CastResult<never>;
+    return ok(formatDate(...parts.value));
+  }
   if (typeof value !== "string") return error();
   const date = DATE.exec(value);
   if (date) {
-    const [year, month, day] = date.slice(1, 4).map(Number) as [
-      number,
-      number,
-      number,
-    ];
+    const [year, month, day] = date.slice(1, 4).map(Number) as DateParts;
     return validDate(year, month, day) ? ok(value) : error();
   }
   // Like Ecto, a date-time without an offset casts to its date.
   const parsed = parseDatetime(value);
   if (parsed === null || parsed.offset !== undefined) return error();
-  return ok(value.slice(0, 10));
+  return ok(formatDate(parsed.year, parsed.month, parsed.day));
 }
 
 function sameDate(value: unknown): CastResult<string> {
   if (typeof value !== "string") return error();
   const date = DATE.exec(value);
   if (!date) return error();
-  const [year, month, day] = date.slice(1, 4).map(Number) as [
-    number,
-    number,
-    number,
-  ];
+  const [year, month, day] = date.slice(1, 4).map(Number) as DateParts;
   return validDate(year, month, day) ? ok(value) : error();
 }
 
@@ -529,34 +623,72 @@ export const date: Type<string, "date"> = {
   equal: Object.is,
 };
 
+// Times -----------------------------------------------------------------------------
+
 function castTime(value: unknown): CastResult<string> {
+  // A date-time casts to its time of day, in UTC.
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return error();
+    return ok(
+      formatTime(
+        value.getUTCHours(),
+        value.getUTCMinutes(),
+        value.getUTCSeconds(),
+      ),
+    );
+  }
+  if (isPlainObject(value)) {
+    const parts = castTimeParts(value);
+    if (!parts.ok || parts.value === null) return parts as CastResult<never>;
+    const [hour, minute, second] = parts.value;
+    return ok(formatTime(hour, minute, second));
+  }
   if (typeof value !== "string") return error();
-  const time = TIME.exec(value);
+  const time = SHORT_TIME.exec(value) ?? TIME.exec(value);
   if (!time) return error();
   const hour = Number(time[1]);
   const minute = Number(time[2]);
   const second = Number(time[3] ?? 0);
   if (!validTime(hour, minute, second)) return error();
   // Ecto's :time drops fractional seconds.
-  return ok(`${pad(hour)}:${pad(minute)}:${pad(second)}`);
+  return ok(formatTime(hour, minute, second));
 }
 
-function sameTime(value: unknown): CastResult<string> {
-  return typeof value === "string" && /^\d{2}:\d{2}:\d{2}$/.test(value)
-    ? castTime(value)
-    : error();
+/** As Ecto, a loaded time drops its fractional seconds. */
+function loadTime(value: unknown): CastResult<string> {
+  if (typeof value !== "string") return error();
+  const time = STORED_TIME.exec(value);
+  if (!time) return error();
+  const [hour, minute, second] = time.slice(1, 4).map(Number) as DateParts;
+  return validTime(hour, minute, second) ? ok(value.slice(0, 8)) : error();
+}
+
+function dumpTime(value: unknown): CastResult<string> {
+  const result = loadTime(value);
+  // Ecto raises: cast and load never leave fractions, so these were set by hand.
+  if (result.ok && result.value !== value) {
+    throw new TypeError(
+      `time expects no fractional seconds, got ${JSON.stringify(value)}`,
+    );
+  }
+  return result;
 }
 
 /** Times of day as `"HH:MM:SS"` strings, without fractional seconds (Ecto's `:time`). */
 export const time: Type<string, "time"> = {
   type: "time",
   cast: castTime,
-  load: sameTime,
-  dump: sameTime,
+  load: loadTime,
+  dump: dumpTime,
   equal: Object.is,
 };
 
+// Date-times ------------------------------------------------------------------------
+
 interface ParsedDatetime {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
   /** Milliseconds since the epoch, reading the wall time as UTC. */
   readonly wallMs: number;
   /** The offset, if the string had one. */
@@ -582,8 +714,8 @@ function parseDatetime(value: string): ParsedDatetime | null {
   if (!validDate(year, month, day) || !validTime(hour, minute, second))
     return null;
   const ms = Number(fraction.slice(0, 3).padEnd(3, "0"));
-  const wallMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
-  return { wallMs, offset };
+  const wallMs = utcMs(year, month, day, hour, minute, second, ms);
+  return { year, month, day, wallMs, offset };
 }
 
 function offsetMs(offset: string): number {
@@ -597,6 +729,8 @@ function offsetMs(offset: string): number {
   );
 }
 
+const DATETIME_PARTS = ["year", "month", "day", "hour", "minute"] as const;
+
 function castUtcDatetime(value: unknown, truncate: boolean): CastResult<Date> {
   let ms: number;
   if (value instanceof Date) {
@@ -609,6 +743,17 @@ function castUtcDatetime(value: unknown, truncate: boolean): CastResult<Date> {
     ms =
       parsed.wallMs -
       (parsed.offset === undefined ? 0 : offsetMs(parsed.offset));
+  } else if (isPlainObject(value)) {
+    if (
+      has(value, DATETIME_PARTS) &&
+      DATETIME_PARTS.every((key) => isEmpty(value[key]))
+    )
+      return ok(null) as CastResult<never>;
+    const date = castDateParts(value);
+    const time = castTimeParts(value);
+    if (!date.ok || !time.ok || date.value === null || time.value === null)
+      return error();
+    ms = utcMs(...date.value, ...time.value);
   } else {
     return error();
   }
@@ -665,6 +810,23 @@ export interface ArrayType<T, P extends PrimitiveType = PrimitiveType>
   readonly of: Type<T, P>;
 }
 
+/** As Ecto, an element's custom error gets its index put first in `source`. */
+function withIndex(
+  result: CastResult<never>,
+  index: number,
+): CastResult<never> {
+  if (result.ok || (result.meta === undefined && result.message === undefined))
+    return result;
+  const source = result.meta?.source;
+  return {
+    ...result,
+    meta: {
+      ...result.meta,
+      source: [index, ...(Array.isArray(source) ? source : [])],
+    },
+  };
+}
+
 /** A list of values of one type (Ecto's `{:array, type}`). */
 export function array<T, P extends PrimitiveType>(
   of: Type<T, P>,
@@ -674,14 +836,14 @@ export function array<T, P extends PrimitiveType>(
     (value: unknown): CastResult<(T | null)[]> => {
       if (!Array.isArray(value)) return error();
       const out: unknown[] = [];
-      for (const item of value) {
+      for (const [index, item] of value.entries()) {
         // As in Ecto, `null` elements are kept.
         if (isNil(item)) {
           out.push(null);
           continue;
         }
         const result = fn(item);
-        if (!result.ok) return result;
+        if (!result.ok) return withIndex(result, index);
         out.push(result.value);
       }
       return ok(out as (T | null)[]);
@@ -706,7 +868,16 @@ export interface EnumType<V extends string> extends Type<V, "string"> {
 export function enumOf<const V extends string>(
   values: readonly V[],
 ): EnumType<V> {
-  if (values.length === 0) throw new TypeError("enum needs at least one value");
+  if (!Array.isArray(values) || values.length === 0)
+    throw new TypeError("enum needs at least one value");
+  for (const value of values) {
+    if (typeof value !== "string")
+      throw new TypeError(
+        `enum values must be strings, got: ${describe(value)}`,
+      );
+  }
+  if (new Set(values).size !== values.length)
+    throw new TypeError("enum values must be unique");
   const allowed = new Set<string>(values);
   const listed = Object.freeze([...values]);
   const same = (value: unknown): CastResult<V> =>

@@ -107,11 +107,12 @@ describe("decimal", () => {
     assert.equal(castOk(decimal, 10n), "10");
   });
 
-  test("rejects junk, NaN and infinity", () => {
+  test("rejects junk, and throws for NaN and infinity as Ecto", () => {
     castFails(decimal, "1.2.3");
     castFails(decimal, "NaN");
-    castFails(decimal, Number.NaN);
     castFails(decimal, " 1");
+    assert.throws(() => castValue(decimal, Number.NaN), /not allowed/);
+    assert.throws(() => castValue(decimal, Infinity), /not allowed/);
   });
 
   test("compares numerically", () => {
