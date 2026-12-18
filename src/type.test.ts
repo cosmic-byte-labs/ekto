@@ -12,6 +12,8 @@ import {
   decimal,
   deepEqual,
   dumpValue,
+  embeddedDump,
+  embeddedLoad,
   enumOf,
   equalValues,
   float,
@@ -19,6 +21,7 @@ import {
   integer,
   loadValue,
   map,
+  ok,
   string,
   type Type,
   time,
@@ -299,6 +302,61 @@ describe("array", () => {
   test("compares element-wise with the inner type", () => {
     assert.ok(equalValues(array(decimal), ["1.0"], ["1"]));
     assert.ok(!equalValues(array(decimal), ["1.0"], ["1", "2"]));
+  });
+});
+
+describe("embeddedDump and embeddedLoad", () => {
+  test("date-times become ISO 8601 strings and cast back", () => {
+    const second = new Date("2026-01-02T10:30:00Z");
+    const msec = new Date("2026-01-02T10:30:00.123Z");
+    assert.deepEqual(
+      embeddedDump(utcDatetime, second),
+      ok("2026-01-02T10:30:00Z"),
+    );
+    assert.deepEqual(
+      embeddedDump(utcDatetimeMsec, msec),
+      ok("2026-01-02T10:30:00.123Z"),
+    );
+    assert.deepEqual(
+      embeddedLoad(utcDatetime, "2026-01-02T10:30:00Z"),
+      ok(second),
+    );
+    assert.deepEqual(
+      embeddedLoad(utcDatetimeMsec, "2026-01-02T10:30:00.123Z"),
+      ok(msec),
+    );
+    // As dumpValue, a utcDatetime with milliseconds throws.
+    assert.throws(() => embeddedDump(utcDatetime, msec), TypeError);
+  });
+
+  test("other values are kept as they are and cast on load", () => {
+    assert.deepEqual(embeddedDump(integer, 1), ok(1));
+    assert.deepEqual(embeddedDump(date, "2026-01-02"), ok("2026-01-02"));
+    assert.deepEqual(embeddedLoad(integer, "1"), ok(1));
+    assert.deepEqual(embeddedLoad(integer, "x"), { ok: false });
+    assert.deepEqual(embeddedLoad(enumOf(["a"]), "b"), { ok: false });
+  });
+
+  test("null stays null and arrays go element by element", () => {
+    assert.deepEqual(embeddedDump(integer, null), ok(null));
+    assert.deepEqual(embeddedLoad(integer, undefined), ok(null));
+    const dates = array(utcDatetime);
+    assert.deepEqual(
+      embeddedDump(dates, [new Date("2026-01-02T10:30:00Z"), null]),
+      ok(["2026-01-02T10:30:00Z", null]),
+    );
+    assert.deepEqual(
+      embeddedLoad(dates, ["2026-01-02T10:30:00Z", null]),
+      ok([new Date("2026-01-02T10:30:00Z"), null]),
+    );
+    assert.deepEqual(embeddedDump(dates, "x"), { ok: false });
+  });
+
+  test("binaries need a type that embeds as its dump", () => {
+    assert.throws(
+      () => embeddedDump(binary, new Uint8Array([1])),
+      /cannot keep binary data in an embed's JSON/,
+    );
   });
 });
 

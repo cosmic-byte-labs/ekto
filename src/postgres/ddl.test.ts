@@ -37,6 +37,7 @@ describe("PostgreSQL DDL", () => {
           t.add("is_active", "boolean", { default: true });
           t.add("tags", ["array", "string"], { default: ["foo", "bar"] });
           t.add("meta", "map", { default: { a: 1 } });
+          t.add("items", "map", { default: [] });
           t.add("nothing", "text", { default: null });
         }),
       ),
@@ -46,7 +47,8 @@ describe("PostgreSQL DDL", () => {
           '"on_hand" integer DEFAULT 0 NULL, "published_at" timestamp(0) NULL, ' +
           '"is_active" boolean DEFAULT true, ' +
           "\"tags\" varchar(255)[] DEFAULT ARRAY['foo','bar']::varchar[], " +
-          '"meta" jsonb DEFAULT \'{"a":1}\', "nothing" text DEFAULT NULL, ' +
+          '"meta" jsonb DEFAULT \'{"a":1}\', "items" jsonb DEFAULT \'[]\', ' +
+          '"nothing" text DEFAULT NULL, ' +
           'PRIMARY KEY ("id"))',
       ],
     );

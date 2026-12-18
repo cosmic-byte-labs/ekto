@@ -206,7 +206,8 @@ guides cover changing a busy PostgreSQL database safely.
 
 ### And the rest of what an application needs
 
-Upserts, bulk writes and optimistic locking. A connection pool the Repo owns. Schemas
+Upserts, bulk writes and optimistic locking. Embedded schemas, for records kept as JSON
+inside another, cast and validated with it. A connection pool the Repo owns. Schemas
 generated from a database you already have. All of it is in the [documentation](#documentation).
 
 ## How it compares

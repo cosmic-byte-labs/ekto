@@ -43,6 +43,7 @@ import {
   isSchema,
   type New,
   type SchemaOf,
+  tableSchema,
 } from "./schema.ts";
 
 /** Whether an association holds one record or a list. */
@@ -812,10 +813,11 @@ export function buildAssoc(
   name: string,
   attrs: Readonly<Record<string, unknown>> = {},
 ): object {
-  const owner = getMeta(record)?.schema;
-  if (owner === undefined) {
+  const meta = getMeta(record);
+  if (meta === undefined) {
     throw new TypeError("buildAssoc expects a record created by a schema");
   }
+  const owner = tableSchema(meta.schema, "build an association of");
   const reflection = directAssociation(owner, name, "build a record of");
   const built = reflection.related.new(attrs) as Record<string, unknown>;
   if (reflection.kind === "hasMany" || reflection.kind === "hasOne") {

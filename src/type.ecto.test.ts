@@ -12,6 +12,8 @@ import {
   date,
   decimal,
   dumpValue,
+  embeddedDump,
+  embeddedLoad,
   equalValues,
   error,
   float,
@@ -35,6 +37,9 @@ const custom: Type<unknown, "string"> = {
   cast: () => ok("cast"),
   equal: (a) => a === true,
 };
+
+/** Ecto's Custom: `embed_as/1` gives `:dump`. */
+const customDump: Type<unknown, "string"> = { ...custom, embedAs: "dump" };
 
 const customWithCastError: Type<unknown, "any"> = {
   type: "any",
@@ -91,6 +96,25 @@ describe("Ecto.Type", () => {
         err instanceof CastError &&
         err.message === 'cannot cast "b" to customWithCastError',
     );
+  });
+
+  test("embed_as", () => {
+    // Ecto's embed_as/2; types embed as themselves unless they say otherwise.
+    assert.equal(string.embedAs, undefined);
+    assert.equal(integer.embedAs, undefined);
+    assert.equal(customDump.embedAs, "dump");
+    assert.equal(custom.embedAs, undefined);
+  });
+
+  test("embedded_load", () => {
+    assert.deepEqual(embeddedLoad(decimal, "1"), ok("1"));
+    assert.deepEqual(embeddedLoad(decimal, "oops"), errorResult);
+    assert.deepEqual(embeddedLoad(customDump, "value"), ok("load"));
+  });
+
+  test("embedded_dump", () => {
+    assert.deepEqual(embeddedDump(decimal, "1"), ok("1"));
+    assert.deepEqual(embeddedDump(customDump, "value"), ok("dump"));
   });
 
   test("untyped maps", () => {

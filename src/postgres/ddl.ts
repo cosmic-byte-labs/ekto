@@ -75,6 +75,12 @@ function referenceColumnType(type: ColumnType, options: ColumnOptions) {
 }
 
 function defaultType(value: DefaultValue, type: ColumnType): string {
+  // A map column (jsonb) takes any JSON, a list too: [] for a t.embedsMany.
+  if (type === "map" && typeof value === "object" && value !== null) {
+    if ((value as { kind?: unknown }).kind === "fragment")
+      return (value as { sql: string }).sql;
+    return single(JSON.stringify(value));
+  }
   if (Array.isArray(value)) {
     if (typeof type === "string" || type[0] !== "array")
       throw new TypeError(
@@ -95,11 +101,10 @@ function defaultType(value: DefaultValue, type: ColumnType): string {
   if (typeof value === "object" && value !== null) {
     if ((value as { kind?: unknown }).kind === "fragment")
       return (value as { sql: string }).sql;
-    if (type === "map") return single(JSON.stringify(value));
   }
   throw new TypeError(
     `unknown default ${JSON.stringify(value)} for type ${JSON.stringify(type)}. ` +
-      "default may be a string, number, boolean, array, object (when the type is map) or a fragment(...)",
+      "default may be a string, number, boolean, array, object or list (when the type is map) or a fragment(...)",
   );
 }
 

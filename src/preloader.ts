@@ -23,7 +23,7 @@ import {
   type Reflection,
 } from "./association.ts";
 import { schemaQuery } from "./query.ts";
-import { type AnySchema, getMeta, putMeta } from "./schema.ts";
+import { type AnySchema, getMeta, putMeta, tableSchema } from "./schema.ts";
 
 /** What the preloader needs from the Repo. */
 export interface PreloadContext {
@@ -931,7 +931,7 @@ function schemaOf(record: unknown): AnySchema {
       `associations need records created by a schema, got: ${inspect(record)}`,
     );
   }
-  return schema;
+  return tableSchema(schema, "preload associations of");
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

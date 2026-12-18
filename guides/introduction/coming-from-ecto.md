@@ -29,6 +29,18 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
 - There is no `cast_assoc` or `put_assoc`: a changeset writes its own record, and associated
   records are inserted on their own, usually as steps of a `Multi`.
 - Field names are column names; there is no `:source` renaming and no schema prefixes yet.
+- Embeds are fields: `embeds_one :address, Address` is `address: t.embedsOne(Address)` among the
+  fields, and `embeds_many` is `t.embedsMany`. There is no inline `embeds_one :x, X do ... end`:
+  define the schema with `embeddedSchema` first. `cast_embed` without `with:` calls the embedded
+  schema's `static changeset`.
+- An embedded record keeps its schema in a hidden `[meta]` key, as other records do, where an
+  Ecto embed has only its struct. Its `state` is not used: as in Ecto, whether an embed is
+  inserted or updated depends on the parent's data and changes.
+- A `t.embedsMany` is stored as one JSON list in a `map` column, also on PostgreSQL
+  (`add("items", "map", { default: [] })`, as Ecto's docs recommend), not as
+  `{:array, :map}` (`jsonb[]`).
+- Embeds have no `defaults_to_struct`, and the fields of an embedded schema have no `:source`
+  either.
 - The sandbox is tied to a test or an async context instead of a process.
 - Field names in a changeset are typed, so `getField` and `fetchField` throw on an unknown one
   instead of returning `nil` or `:error`.

@@ -50,7 +50,7 @@ import {
   type RelatedSchema,
 } from "./association.ts";
 import { checkPreloadSpec } from "./preloader.ts";
-import { type AnySchema, type Infer, isSchema } from "./schema.ts";
+import { type AnySchema, type Infer, isSchemaOfTable } from "./schema.ts";
 import { dumpSchemaParams } from "./schema-params.ts";
 
 /** The message of running or printing a query without a Repo. */
@@ -304,7 +304,8 @@ export function queries<DB>(): Queries<DB> {
   // biome-ignore lint/suspicious/noExplicitAny: built for any table
   const db = kysely as Kysely<any>;
   function from(source: unknown, options?: unknown): unknown {
-    if (isSchema(source)) return schemaQuery(source, fromPreload(options));
+    if (isSchemaOfTable(source, "query"))
+      return schemaQuery(source, fromPreload(options));
     if (
       source === null ||
       (typeof source !== "string" && typeof source !== "object")
