@@ -56,32 +56,38 @@ fields that map just to one or the other operation.
 
 One alternative solution is to break the "Database <-> ekto schema <-> Forms / API" mapping in
 two parts. The first will cast and validate the external data with its own structure which you
-then transform and write to the database. For such, let's define the types of a registration,
+then transform and write to the database. For such, let's define a schema named `Registration`
 that will take care of casting and validating the form data exclusively, mapping directly to the
 UI fields:
 
 ```ts
-import { t } from "ekto";
+import { embeddedSchema, type New, t } from "ekto";
 
-const registration = {
-  first_name: t.string(),
-  last_name: t.string(),
-  email: t.string(),
-};
+const Registration = embeddedSchema(
+  {
+    first_name: t.string(),
+    last_name: t.string(),
+    email: t.string(),
+  },
+  { primaryKey: false },
+);
+type Registration = New<typeof Registration>;
 ```
 
-These are not a schema of a table, as it is not our intent to persist them anywhere.
-{@link ekto!schemaless | schemaless} builds a changeset over plain data with these types, and its
-{@link ekto!Changeset.cast | cast} method casts the params onto it, so we can use changesets and
-validations to process the data:
+We used {@link ekto!embeddedSchema | embeddedSchema} because it is not our intent to persist it
+anywhere. With `primaryKey: false` it has no `id` either: a registration is not a record we will
+refer to later. Embedded schemas are usually kept inside a field of another record, but they are
+just as useful on their own, to cast and validate data, so we can use changesets and validations
+to process it:
 
 ```ts
-import { schemaless } from "ekto";
+import { cast } from "ekto";
 
-function changeset(params: unknown) {
-  return schemaless(registration)
-    .cast(params, ["first_name", "last_name", "email"])
-    .validateRequired(["first_name", "last_name", "email"])
+const fields = ["first_name", "last_name", "email"] as const;
+
+function changeset(params: Record<string, unknown>) {
+  return cast(Registration.new(), params, fields)
+    .validateRequired(fields)
     .validateLength("first_name", { max: 100 })
     .validateFormat("email", /@/);
 }
@@ -112,8 +118,6 @@ The `toAccount` and `toProfile` functions would receive the registration data an
 attributes apart accordingly:
 
 ```ts
-type Registration = ReturnType<typeof changeset>["data"];
-
 // validateRequired made sure these are not null
 function toAccount({ email }: Registration) {
   return { email: email! };
@@ -135,8 +139,26 @@ other constraints during insertion by wrapping the records in a changeset.
 
 ## Schemaless changesets
 
-The registration above used `schemaless` with the field builders of a schema (`t.string()`). It
-also takes ekto's types directly, from {@link ekto!types | types}, and the data to start from:
+Although we chose to define a `Registration` schema to use in the changeset, ekto also allows
+developers to use changesets without schemas. {@link ekto!schemaless | schemaless} builds a
+changeset over plain data, given the types of its fields, and its
+{@link ekto!Changeset.cast | cast} method casts the params onto it:
+
+```ts
+import { schemaless, t } from "ekto";
+
+const registration = {
+  first_name: t.string(),
+  last_name: t.string(),
+  email: t.string(),
+};
+
+const cs = schemaless(registration)
+  .cast(params, ["first_name", "last_name", "email"])
+  .validateRequired(["first_name", "last_name", "email"]);
+```
+
+It also takes ekto's types directly, from {@link ekto!types | types}, and the data to start from:
 
 ```ts
 import { schemaless, types } from "ekto";

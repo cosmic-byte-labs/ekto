@@ -39,8 +39,22 @@
  * errors come first.
  */
 
+import { inspect } from "node:util";
+import { NoPrimaryKeyValueError } from "./errors.ts";
 import type { Repo } from "./repo.ts";
-import { type AnyField, Field, getMeta } from "./schema.ts";
+import {
+  type AnyEmbeddedSchema,
+  type AnyField,
+  type AnyRecordSchema,
+  type EmbedType,
+  Field,
+  getMeta,
+  isEmbedType,
+  type Meta,
+  type meta,
+  putMeta,
+  schemaName,
+} from "./schema.ts";
 import {
   type ArrayType,
   boolean as booleanType,
@@ -104,7 +118,46 @@ export interface Validation {
 /** The fields of a changeset's data. */
 export type Key<D> = keyof D & string;
 
-type Changes<D> = { readonly [K in keyof D]?: D[K] };
+/** Whether `T` is `any`. */
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+/** `V` if it is a record of an embedded schema, else `never`. */
+type EmbeddedRecord<V> = V extends object
+  ? typeof meta extends keyof V
+    ? NonNullable<V[typeof meta]> extends Meta<infer S>
+      ? S["source"] extends null
+        ? V
+        : never
+      : never
+    : never
+  : never;
+
+/** The record type of an embed field's value, or `never` if the field is not an embed. */
+export type EmbedRecord<V> =
+  IsAny<V> extends true
+    ? never
+    : NonNullable<V> extends readonly (infer E)[]
+      ? EmbeddedRecord<E>
+      : EmbeddedRecord<NonNullable<V>>;
+
+/** The embed fields of `D`: those holding records of an embedded schema. */
+export type EmbedKey<D> = {
+  [K in Key<D>]: [EmbedRecord<D[K]>] extends [never] ? never : K;
+}[Key<D>];
+
+/**
+ * What `changes` holds for a field of type `V`: the value itself, or for an
+ * embed the changesets of its records (Ecto keeps relation changes as
+ * changesets).
+ */
+export type ChangeValue<V> = [EmbedRecord<V>] extends [never]
+  ? V
+  : NonNullable<V> extends readonly unknown[]
+    ? readonly Changeset<EmbedRecord<V>>[]
+    : Changeset<EmbedRecord<V>> | (null extends V ? null : never);
+
+/** The `changes` of a changeset over `D`. */
+export type Changes<D> = { readonly [K in keyof D]?: ChangeValue<D[K]> };
 
 type Types = Readonly<Record<string, Type<unknown>>>;
 
@@ -131,6 +184,17 @@ interface ChangesetFields<D extends object> {
   readonly repo: Repo | null;
   readonly prepare: readonly PrepareFn<D>[];
   readonly emptyValues: readonly unknown[];
+  readonly repoOptions: RepoOptions;
+}
+
+/**
+ * Options a changeset gives the Repo that writes it (Ecto's `repo_opts`),
+ * under the options given to the Repo call. `castEmbed` sets `force`, so
+ * that `repo.update` writes a changed embed.
+ */
+export interface RepoOptions {
+  /** Write every field on update, even when nothing changed (see `UpdateOptions.force`). */
+  readonly force?: boolean;
 }
 
 const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
@@ -163,6 +227,8 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   /** Functions Repo runs before writing (see `prepareChanges`). */
   readonly prepare: readonly PrepareFn<D>[];
   readonly emptyValues: readonly unknown[];
+  /** Options for the Repo that writes the changeset (Ecto's `repo_opts`). */
+  readonly repoOptions: RepoOptions;
 
   constructor(fields: ChangesetFields<D>) {
     this.data = fields.data;
@@ -179,6 +245,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
     this.repo = fields.repo;
     this.prepare = Object.freeze([...fields.prepare]);
     this.emptyValues = fields.emptyValues;
+    this.repoOptions = Object.freeze({ ...fields.repoOptions });
     Object.freeze(this);
   }
 
@@ -202,16 +269,23 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   // Reading
   // -------------------------------------------------------------------------
 
-  /** The change for `field` if there is one, else its value in the data (Ecto's `get_field`). */
+  /**
+   * The change for `field` if there is one, else its value in the data
+   * (Ecto's `get_field`). The change of an embed is applied: this gives its
+   * records, not their changesets.
+   */
   getField<K extends Key<D>>(field: K): D[K] {
-    ensureField(this, field);
+    const type = ensureField(this, field);
     return Object.hasOwn(this.changes, field)
-      ? (this.changes[field] as D[K])
+      ? (changeAsField(type, this.changes[field]) as D[K])
       : dataField(this.data, field);
   }
 
-  /** The change for `field`, or `undefined` if it is unchanged (Ecto's `get_change`). */
-  getChange<K extends Key<D>>(field: K): D[K] | undefined {
+  /**
+   * The change for `field`, or `undefined` if it is unchanged (Ecto's
+   * `get_change`). For an embed, the change is its records' changesets.
+   */
+  getChange<K extends Key<D>>(field: K): ChangeValue<D[K]> | undefined {
     ensureField(this, field);
     return this.changes[field];
   }
@@ -223,9 +297,12 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   fetchField<K extends Key<D>>(
     field: K,
   ): { readonly from: "changes" | "data"; readonly value: D[K] } {
-    ensureField(this, field);
+    const type = ensureField(this, field);
     return Object.hasOwn(this.changes, field)
-      ? { from: "changes", value: this.changes[field] as D[K] }
+      ? {
+          from: "changes",
+          value: changeAsField(type, this.changes[field]) as D[K],
+        }
       : { from: "data", value: dataField(this.data, field) };
   }
 
@@ -246,8 +323,13 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
     return true;
   }
 
-  /** Whether `field` is `null` or empty, counting changes (Ecto's `field_missing?`). */
+  /**
+   * Whether `field` is `null` or empty, counting changes (Ecto's
+   * `field_missing?`). A `t.embedsMany` field is never missing, as `[]` is
+   * not empty: give `castEmbed` the `required` option instead.
+   */
   fieldMissing(field: Key<D>): boolean {
+    warnIfEmbedsMany(this, field);
     const value = this.getField(field);
     return (
       value === null ||
@@ -288,13 +370,20 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
 
   /**
    * Puts a change without casting it (Ecto's `put_change`). A value equal to
-   * the one in the data removes the change instead.
+   * the one in the data removes the change instead. On an embed field it is
+   * `putEmbed`.
    */
-  putChange<K extends Key<D>>(field: K, value: D[K]): Changeset<D> {
+  putChange<K extends Key<D>>(
+    field: K,
+    value: ChangeInput<D[K]>,
+  ): Changeset<D> {
     return putChangeImpl(this, field, value);
   }
 
-  /** Puts a change even when it equals the data (Ecto's `force_change`). */
+  /**
+   * Puts a change even when it equals the data (Ecto's `force_change`).
+   * Embeds are changed with `putEmbed` instead.
+   */
   forceChange<K extends Key<D>>(field: K, value: D[K]): Changeset<D> {
     return forceChangeImpl(this, field, value);
   }
@@ -313,15 +402,84 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   }
 
   // -------------------------------------------------------------------------
+  // Embeds
+  // -------------------------------------------------------------------------
+
+  /**
+   * Casts the params of an embed field (Ecto's `cast_embed`): the params
+   * given to `cast` under the field's name, turned into a changeset for each
+   * embedded record by the `with` function, by default the embedded schema's
+   * `static changeset(record, params)`. The changesets go in `changes`, and
+   * the parent is valid only while they are.
+   *
+   * A record in the data is updated when the params give its primary key,
+   * and replaced otherwise, as the embed's `onReplace` says. `t.embedsMany`
+   * params are a list, or an object keyed by position (`{ "0": {…}, "1":
+   * {…} }`, as HTML forms send them).
+   *
+   * ```ts
+   * cast(User.new(), params, ["name"])
+   *   .castEmbed("address", { required: true })
+   *   .castEmbed("phones", { with: Phone.changeset });
+   * ```
+   */
+  castEmbed<K extends EmbedKey<D>>(
+    field: K,
+    options: CastEmbedOptions<EmbedRecord<D[K]>> = {},
+  ): Changeset<D> {
+    return castEmbedImpl(this, field, options as CastEmbedOptions);
+  }
+
+  /**
+   * Puts the records of an embed field (Ecto's `put_embed`): records,
+   * changesets of them, or objects of their fields (`null` empties a
+   * `t.embedsOne`). Records the field had and the value leaves out are
+   * replaced as the embed's `onReplace` says.
+   */
+  putEmbed<K extends EmbedKey<D>>(
+    field: K,
+    value: EmbedInput<D[K]>,
+  ): Changeset<D> {
+    return putEmbedImpl(this, field, value);
+  }
+
+  /**
+   * The records of an embed field, changes included (Ecto's `get_embed`):
+   * as changesets (the default), unchanged records wrapped by `change`, or
+   * as records, like `getField`.
+   */
+  getEmbed<K extends EmbedKey<D>>(
+    field: K,
+    as?: "changeset",
+  ): ChangeValue<D[K]>;
+  getEmbed<K extends EmbedKey<D>>(field: K, as: "record"): D[K];
+  getEmbed(field: EmbedKey<D>, as: "changeset" | "record" = "changeset") {
+    if (as === "record") {
+      embedTypeOf(this, field, "getEmbed");
+      return this.getField(field);
+    }
+    return getEmbedImpl(this, field);
+  }
+
+  // -------------------------------------------------------------------------
   // Applying
   // -------------------------------------------------------------------------
 
-  /** The data with the changes applied, whether valid or not (Ecto's `apply_changes`). */
+  /**
+   * The data with the changes applied, whether valid or not (Ecto's
+   * `apply_changes`). The changes of embeds are applied too.
+   */
   applyChanges(): D {
+    const changes: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(this.changes)) {
+      const type = this.types[field];
+      // As Ecto, a change for a field without a type is left out.
+      if (type) changes[field] = changeAsField(type, value);
+    }
     const applied = Object.assign(
       Object.create(Object.getPrototypeOf(this.data)),
       this.data,
-      this.changes,
+      changes,
     ) as D;
     // Keep the record's metadata (and its redacting inspect), which spreading drops.
     for (const key of Object.getOwnPropertySymbols(this.data)) {
@@ -370,22 +528,20 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
    * ```ts
    * cs.traverseErrors(); // { password: ["should be at least 12 character(s)"] }
    * ```
+   *
+   * The errors of embeds nest: a `t.embedsOne` gives the errors of its
+   * record, and a `t.embedsMany` a list with the errors of each record
+   * (`{}` for a valid one), in place of the field's own errors. An embed
+   * without errors is left out.
    */
   traverseErrors<R = string>(
     fn: (
       error: ChangesetError,
-      changeset: Changeset<D>,
+      // biome-ignore lint/suspicious/noExplicitAny: the changeset of an embed too
+      changeset: Changeset<any>,
     ) => R = interpolate as never,
-  ): Partial<Record<Key<D>, R[]>> & Record<string, R[]> {
-    const out: Record<string, R[]> = {};
-    // Like Ecto, walk from the oldest error and prepend, so each field lists
-    // its newest error first.
-    for (const error of [...this.errors].reverse()) {
-      const messages = out[error.field] ?? [];
-      messages.unshift(fn(error, this));
-      out[error.field] = messages;
-    }
-    return out as Partial<Record<Key<D>, R[]>> & Record<string, R[]>;
+  ): TraversedErrors<D, R> {
+    return traverseErrorsImpl(this, fn) as TraversedErrors<D, R>;
   }
 
   // -------------------------------------------------------------------------
@@ -640,12 +796,15 @@ function update<D extends object>(
   return new Changeset<D>({ ...changeset, ...patch });
 }
 
-/** As Ecto, a record shows as `#source<>`; plain data shows in full. */
+/**
+ * As Ecto, a record shows as `#source<>` (an embedded record by its schema's
+ * name); plain data shows in full.
+ */
 function inspectData(data: object): unknown {
-  const source = getMeta(data)?.source;
-  return source === undefined
-    ? data
-    : { [inspectCustom]: () => `#${source}<>` };
+  const found = getMeta(data);
+  if (found === undefined) return data;
+  const name = found.source ?? schemaName(found.schema);
+  return { [inspectCustom]: () => `#${name}<>` };
 }
 
 function redactedFields(data: object): readonly string[] {
@@ -667,8 +826,13 @@ function typesOf(data: object): Types {
         "use schemaless(types, data) for plain data",
     );
   }
+  return schemaTypes(meta.schema);
+}
+
+/** The type of each field of a schema. */
+function schemaTypes(schema: AnyRecordSchema): Types {
   const types: Record<string, Type<unknown>> = {};
-  for (const [name, field] of Object.entries(meta.schema.fields)) {
+  for (const [name, field] of Object.entries(schema.fields)) {
     types[name] = (field as AnyField).type;
   }
   return types;
@@ -690,6 +854,7 @@ function emptyChangeset<D extends object>(data: D, types: Types): Changeset<D> {
     repo: null,
     prepare: [],
     emptyValues: defaultEmptyValues,
+    repoOptions: {},
   });
 }
 
@@ -792,6 +957,10 @@ export function cast<D extends object>(
 
   for (const field of permitted) {
     const type = ensureField(base, field);
+    if (isEmbedType(type))
+      throw new Error(
+        `casting embeds with cast for ${field} field is not supported, use castEmbed instead`,
+      );
     if (!Object.hasOwn(params, field)) continue;
     const current = Object.hasOwn(changes, field)
       ? changes[field]
@@ -891,6 +1060,8 @@ function putChangeImpl(
   value: unknown,
 ): AnyChangeset {
   const type = ensureField(changeset, field);
+  // As Ecto's put_change, an embed's change goes through put_embed.
+  if (isEmbedType(type)) return putEmbedImpl(changeset, field, value);
   const changes = { ...changeset.changes };
   // As in Ecto, a value equal to the data's removes the change.
   if (equalValues(type, changeset.data[field], value)) delete changes[field];
@@ -903,7 +1074,10 @@ function forceChangeImpl(
   field: string,
   value: unknown,
 ): AnyChangeset {
-  ensureField(changeset, field);
+  if (isEmbedType(ensureField(changeset, field)))
+    throw new Error(
+      "changing embeds with forceChange is not supported, use putEmbed instead",
+    );
   return update(changeset, {
     changes: { ...changeset.changes, [field]: value },
   });
@@ -929,6 +1103,828 @@ function updateChangeImpl(
   return putChangeImpl(changeset, field, fn(changeset.changes[field]));
 }
 
+// ---------------------------------------------------------------------------
+// Embeds (Ecto.Changeset.Relation)
+// ---------------------------------------------------------------------------
+
+/** The function `castEmbed` makes a changeset of an embedded record with. */
+export type EmbedWith<E extends object> = (
+  record: E,
+  params: Readonly<Record<string, unknown>>,
+  /** The record's position in the params of a `t.embedsMany`. */
+  position: number,
+) => Changeset<E>;
+
+/** The options of `castEmbed`. */
+// biome-ignore lint/suspicious/noExplicitAny: records of any embedded schema
+export interface CastEmbedOptions<E extends object = any> {
+  /**
+   * Makes the changeset of a record from its params; by default the
+   * embedded schema's `static changeset(record, params)`. The record is the
+   * one in the data, or a new one. For a `t.embedsMany`, a function of three
+   * parameters also gets the record's position in the params.
+   */
+  readonly with?: EmbedWith<E>;
+  /** Adds an error when the embed is empty: `null`, or no records. */
+  readonly required?: boolean;
+  /** Replaces `"can't be blank"`, the message of `required`. */
+  readonly requiredMessage?: Message;
+  /** Replaces `"is invalid"`, the message when the params are not an object (or a list). */
+  readonly invalidMessage?: Message;
+  /**
+   * Whether `repo.update` writes the parent when the embed changed, even if
+   * nothing else did (default `true`), by setting `repoOptions.force`.
+   */
+  readonly forceUpdateOnChange?: boolean;
+  /**
+   * For a `t.embedsMany`: the param that lists, in order, the keys of the
+   * indexed params to put first; a key without params adds a new record
+   * (Ecto's `:sort_param`).
+   */
+  readonly sortParam?: string;
+  /** For a `t.embedsMany`: the param that lists the keys of the indexed params to drop (Ecto's `:drop_param`). */
+  readonly dropParam?: string;
+}
+
+/** What `putChange` takes for a field of type `V`: for an embed, what `putEmbed` takes. */
+export type ChangeInput<V> = [EmbedRecord<V>] extends [never]
+  ? V
+  : EmbedInput<V>;
+
+/** What `putEmbed` takes for an embed field of type `V`. */
+export type EmbedInput<V> =
+  NonNullable<V> extends readonly unknown[]
+    ? readonly (Changeset<EmbedRecord<V>> | Partial<EmbedRecord<V>>)[]
+    :
+        | Changeset<EmbedRecord<V>>
+        | Partial<EmbedRecord<V>>
+        | (null extends V ? null : never);
+
+/** The errors `traverseErrors` gives for a field of type `V`. */
+export type FieldErrors<V, R> = [EmbedRecord<V>] extends [never]
+  ? R[]
+  : NonNullable<V> extends readonly unknown[]
+    ? R[] | TraversedErrors<EmbedRecord<V>, R>[]
+    : R[] | TraversedErrors<EmbedRecord<V>, R>;
+
+/** What `traverseErrors` returns: each field's messages, nested for embeds. */
+export type TraversedErrors<D, R = string> = {
+  [K in Key<D>]?: FieldErrors<D[K], R>;
+} & Readonly<Record<string, unknown>>;
+
+/** The result of casting or changing an embed (Ecto's `{:ok, change, valid?}`, `:ignore` or `:error`). */
+type RelationResult =
+  | {
+      readonly value: AnyChangeset | readonly AnyChangeset[] | null;
+      readonly valid: boolean;
+    }
+  | typeof IGNORE
+  | typeof INVALID;
+
+const IGNORE: unique symbol = Symbol("ignore");
+const INVALID: unique symbol = Symbol("invalid");
+
+/** Makes the changeset of one record: Ecto's `do_cast` or `do_change`. */
+type RelationStep = (
+  value: unknown,
+  current: object | null,
+  allowed: readonly Action[],
+  position: number | null,
+) => AnyChangeset | typeof INVALID;
+
+/** An embed field of a changeset, with what Ecto keeps in its `Ecto.Embedded`. */
+interface Relation {
+  readonly field: string;
+  readonly type: EmbedType;
+  readonly related: AnyEmbeddedSchema;
+  /** The parent, for messages. */
+  readonly owner: string;
+}
+
+function relationOf(
+  changeset: AnyChangeset,
+  field: string,
+  doing: string,
+): Relation {
+  const type = embedTypeOf(changeset, field, doing);
+  const parent = getMeta(changeset.data);
+  return {
+    field,
+    type,
+    related: type.related,
+    owner: parent ? schemaName(parent.schema) : "the changeset's data",
+  };
+}
+
+function embedTypeOf(
+  changeset: AnyChangeset,
+  field: string,
+  doing: string,
+): EmbedType {
+  const type = ensureField(changeset, field);
+  if (!isEmbedType(type))
+    throw new TypeError(
+      `expected ${field} to be an embed in ${doing}, got a field of type ${inspect(type.type)}`,
+    );
+  return type;
+}
+
+/** The type in the metadata of an embed's "is invalid" error. */
+function expectedType(relation: Relation): PrimitiveType {
+  return relation.type.cardinality === "one" ? "map" : ["array", "map"];
+}
+
+function castEmbedImpl(
+  changeset: AnyChangeset,
+  field: string,
+  options: CastEmbedOptions,
+): AnyChangeset {
+  if (typeof options !== "object" || options === null)
+    throw new TypeError("castEmbed expects options to be an object");
+  for (const key of Object.keys(options)) {
+    if (!castEmbedOptions.has(key))
+      throw new TypeError(`unknown option ${key} for castEmbed`);
+  }
+  const relation = relationOf(changeset, field, "castEmbed");
+  const params = changeset.params ?? {};
+  let base = changeset;
+  if (options.required)
+    base = update(base, { required: [field, ...base.required] });
+  const withFn = options.with ?? defaultWith(relation.related);
+  if (typeof withFn !== "function")
+    throw new TypeError(
+      `the with option of castEmbed must be a function, got: ${inspect(withFn)}`,
+    );
+  const sort = paramOption(params, options.sortParam);
+  const drop = paramOption(params, options.dropParam);
+
+  if (
+    !(
+      Object.hasOwn(params, field) ||
+      Array.isArray(sort) ||
+      Array.isArray(drop)
+    )
+  )
+    return missingRelation(base, relation, options);
+
+  // As Ecto, the params are cast against the data, not earlier changes.
+  const original = dataField(base.data, field);
+  const value = castParams(relation, params[field] ?? null, sort, drop);
+  const result = relationCast(relation, value, original, withFn);
+  if (result === INVALID) {
+    const [message, meta] = messageOf(
+      { message: options.invalidMessage },
+      "is invalid",
+      { validation: "embed", type: expectedType(relation) },
+    );
+    return update(base, {
+      errors: [{ field, message, meta }, ...base.errors],
+      valid: false,
+    });
+  }
+  if (result === IGNORE || sameAsOriginal(result.value, original))
+    return missingRelation(base, relation, options);
+  const changed = update(base, {
+    changes: { ...base.changes, [field]: result.value },
+    valid: base.valid && result.valid,
+    repoOptions:
+      options.forceUpdateOnChange === false
+        ? base.repoOptions
+        : { ...base.repoOptions, force: true },
+  });
+  return missingRelation(changed, relation, options);
+}
+
+const castEmbedOptions: ReadonlySet<string> = new Set([
+  "with",
+  "required",
+  "requiredMessage",
+  "invalidMessage",
+  "forceUpdateOnChange",
+  "sortParam",
+  "dropParam",
+]);
+
+/** Ecto's `opts_key_from_params`: the value of the param an option names. */
+function paramOption(
+  params: Readonly<Record<string, unknown>>,
+  name: string | undefined,
+): unknown {
+  return name === undefined ? null : (params[name] ?? null);
+}
+
+/** Ecto's `cast_params`: a list of params from an indexed object, sorted and dropped. */
+function castParams(
+  relation: Relation,
+  value: unknown,
+  sort: unknown,
+  drop: unknown,
+): unknown {
+  if (relation.type.cardinality === "one") {
+    if (sort !== null)
+      throw new TypeError("sortParam is not supported for t.embedsOne");
+    if (drop !== null)
+      throw new TypeError("dropParam is not supported for t.embedsOne");
+    return value;
+  }
+  const lists = Array.isArray(sort) || Array.isArray(drop);
+  if (value === null && lists) value = {};
+  if (!isPlainObject(value) || getMeta(value) !== undefined) return value;
+  const dropped = new Set(Array.isArray(drop) ? drop.map(String) : []);
+  const pending = new Map(Object.entries(value));
+  const sorted: unknown[] = [];
+  if (Array.isArray(sort)) {
+    for (const key of sort.map(String)) {
+      if (dropped.has(key)) continue;
+      // As Ecto, a key without params adds a new record.
+      sorted.push(pending.get(key) ?? {});
+      pending.delete(key);
+    }
+  }
+  const rest = [...pending]
+    .filter(([key]) => !dropped.has(key))
+    .map(([key, params]) => [indexOf(key), params] as const)
+    .sort(([a], [b]) => compareKeys(a, b))
+    .map(([, params]) => params);
+  return [...sorted, ...rest];
+}
+
+/** A key of indexed params: its integer, or the key itself (Ecto's `key_as_int`). */
+function indexOf(key: string): number | string {
+  return /^[+-]?\d+$/.test(key) && key.length < 32 ? Number(key) : key;
+}
+
+/** Erlang's term order for the keys: numbers before strings. */
+function compareKeys(a: number | string, b: number | string): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "number") return -1;
+  if (typeof b === "number") return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Ecto's `missing_relation`: the `required` error. */
+function missingRelation(
+  changeset: AnyChangeset,
+  relation: Relation,
+  options: CastEmbedOptions,
+): AnyChangeset {
+  if (!options.required) return changeset;
+  const { field } = relation;
+  const current = Object.hasOwn(changeset.changes, field)
+    ? changeset.changes[field]
+    : dataField(changeset.data, field);
+  if (!relationEmpty(current)) return changeset;
+  const [message, meta] = messageOf(
+    { message: options.requiredMessage },
+    "can't be blank",
+    { validation: "required" },
+  );
+  return update(changeset, {
+    errors: [{ field, message, meta }, ...changeset.errors],
+    valid: false,
+  });
+}
+
+/** Ecto's `Relation.empty?`: `null`, or no records that are kept. */
+function relationEmpty(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (!Array.isArray(value)) return false;
+  return value.every(
+    (item) =>
+      isChangeset(item) &&
+      (item.action === "replace" || item.action === "delete"),
+  );
+}
+
+/** Whether a change leaves the embed as it was: Ecto's `change != original`. */
+function sameAsOriginal(value: unknown, original: unknown): boolean {
+  if (value === null) return original === null || original === undefined;
+  return (
+    Array.isArray(value) &&
+    value.length === 0 &&
+    Array.isArray(original) &&
+    original.length === 0
+  );
+}
+
+/** The default `with`: the embedded schema's `static changeset` (Ecto's `on_cast_default`). */
+function defaultWith(related: AnyEmbeddedSchema): EmbedWith<object> {
+  return (record, params) => {
+    const fn = (related as { changeset?: unknown }).changeset;
+    if (typeof fn !== "function")
+      throw new TypeError(
+        `embedded schema ${schemaName(related)} has no static changeset(record, params), ` +
+          "which castEmbed uses by default: define one, or give castEmbed a with function",
+      );
+    return fn.call(related, record, params);
+  };
+}
+
+/** Ecto's `Relation.cast`. */
+function relationCast(
+  relation: Relation,
+  params: unknown,
+  current: unknown,
+  withFn: EmbedWith<object>,
+): RelationResult {
+  const { cardinality } = relation.type;
+  if (cardinality === "one" && params === null)
+    return castOneToNull(relation, current);
+  const pks = relation.related.primaryKey;
+  const step: RelationStep = (value, struct, allowed, position) => {
+    if (struct === null) {
+      const built = applyWith(
+        relation,
+        withFn,
+        relation.related.new(),
+        value,
+        position,
+      );
+      return checkAction(putNewAction(built, "insert"), allowed);
+    }
+    if (value === null) return onReplace(relation, struct);
+    const changed = applyWith(relation, withFn, struct, value, position);
+    return checkAction(putNewAction(changed, "update"), allowed);
+  };
+  return castOrChange(
+    relation,
+    params,
+    current,
+    dataPk(pks),
+    paramPk(relation),
+    step,
+  );
+}
+
+/** Setting a `t.embedsOne` to `null`: the current record is replaced. */
+function castOneToNull(relation: Relation, current: unknown): RelationResult {
+  if (current !== null && current !== undefined) {
+    if (onReplace(relation, current as object) === INVALID) return INVALID;
+  }
+  return { value: null, valid: true };
+}
+
+/** Ecto's `apply_on_cast`. */
+function applyWith(
+  relation: Relation,
+  withFn: EmbedWith<object>,
+  record: object,
+  params: unknown,
+  position: number | null,
+): AnyChangeset {
+  let result: unknown;
+  if (withFn.length >= 3) {
+    if (relation.type.cardinality === "one")
+      throw new TypeError(
+        `invalid with function for embed ${relation.field} of cardinality one: ` +
+          "expected a function of two parameters",
+      );
+    result = withFn(
+      record,
+      params as Record<string, unknown>,
+      position as number,
+    );
+  } else {
+    result = (withFn as (record: object, params: unknown) => unknown)(
+      record,
+      params,
+    );
+  }
+  if (!isChangeset(result))
+    throw new TypeError(
+      `the with function of castEmbed for ${relation.field} must return a changeset, got: ${inspect(result)}`,
+    );
+  return result;
+}
+
+/** Ecto's `Relation.change`: put records, changesets or fields of records. */
+function relationChange(
+  relation: Relation,
+  value: unknown,
+  current: unknown,
+): RelationResult {
+  if (relation.type.cardinality === "one" && value === null)
+    return castOneToNull(relation, current);
+  const pks = dataPk(relation.related.primaryKey);
+  const step: RelationStep = (item, struct, allowed, position) =>
+    doChange(relation, item, struct, allowed, position);
+  return castOrChange(relation, value, current, pks, pks, step);
+}
+
+function doChange(
+  relation: Relation,
+  value: unknown,
+  current: object | null,
+  allowed: readonly Action[],
+  position: number | null,
+): AnyChangeset | typeof INVALID {
+  const record = isChangeset(value) || isRecord(value);
+  if (record && current === null) {
+    // A new record. Embedded records have no state in Ecto, so this is an
+    // insert unless the changeset says otherwise, whatever the record's meta.
+    const changeset = assertRelated(relation, toChangeset(value as object));
+    return putNewAction(changeset, "insert");
+  }
+  if (value === null) return onReplace(relation, current as object);
+  if (record) {
+    const changeset = assertRelated(relation, toChangeset(value as object));
+    return checkAction(putNewAction(changeset, "update"), allowed);
+  }
+  // The fields of a record: a change of the current one, or of a new one.
+  const changeset = change(current ?? relation.related.new(), value as object);
+  return doChange(
+    relation,
+    putNewAction(changeset, current === null ? "insert" : "update"),
+    current,
+    allowed,
+    position,
+  );
+}
+
+function isRecord(value: unknown): value is object {
+  return (
+    typeof value === "object" && value !== null && getMeta(value) !== undefined
+  );
+}
+
+function toChangeset(value: object): AnyChangeset {
+  return isChangeset(value) ? value : change(value);
+}
+
+function assertRelated(
+  relation: Relation,
+  changeset: AnyChangeset,
+): AnyChangeset {
+  if (getMeta(changeset.data)?.schema !== relation.related)
+    throw new TypeError(
+      `expected changeset data to be a record of ${schemaName(relation.related)}, ` +
+        `got: ${inspect(changeset.data)}`,
+    );
+  return changeset;
+}
+
+function putNewAction(changeset: AnyChangeset, action: Action): AnyChangeset {
+  return changeset.action === null ? update(changeset, { action }) : changeset;
+}
+
+/** Ecto's `check_action!`: a changeset cannot do what the embed does not allow. */
+function checkAction(
+  changeset: AnyChangeset,
+  allowed: readonly Action[],
+): AnyChangeset {
+  const { action } = changeset;
+  if (action === null || allowed.includes(action) || action === "ignore")
+    return changeset;
+  const data = inspect(changeset.data);
+  if (action === "insert")
+    throw new Error(
+      `cannot insert related ${data} because it is already in the embed`,
+    );
+  if (action === "replace")
+    throw new Error(
+      `cannot replace related ${data}. This typically happens when you call putEmbed ` +
+        "with the result of an earlier putEmbed or castEmbed, which is not supported: " +
+        "change an embed once per changeset, so that its changes can be tracked",
+    );
+  throw new Error(
+    `cannot ${action} related ${data} because it is not the record currently in the embed: ` +
+      "a record is updated through its embed only when the params give its primary key",
+  );
+}
+
+/** Ecto's `Relation.on_replace`: what happens to a record a new value replaces. */
+function onReplace(
+  relation: Relation,
+  current: object,
+): AnyChangeset | typeof INVALID {
+  switch (relation.type.onReplace) {
+    case "markAsInvalid":
+      return INVALID;
+    case "raise":
+      throw new Error(
+        `you are attempting to change embed ${relation.field} of ${relation.owner}, ` +
+          'but the onReplace option of this embed is "raise".\n\n' +
+          "By default it is not possible to replace or delete embedded records " +
+          "with castEmbed or putEmbed. Therefore ekto requires the params to have " +
+          `the primary keys (ids) of the records currently in ${relation.field}.\n\n` +
+          "If you want to replace records, or delete the ones the params leave out, " +
+          'set the onReplace option of the embed ("delete", "markAsInvalid", or ' +
+          '"update" for t.embedsOne).\n\n' +
+          "If you do not want records replaced or deleted, only updated, make sure that:\n\n" +
+          "  * the params of a record you update include its primary key, and\n" +
+          "  * all the records of a t.embedsMany are given on update.",
+      );
+    default:
+      return putNewAction(toChangeset(current), "replace");
+  }
+}
+
+/** Ecto's `raise_if_updating_with_struct!`. */
+function assertNotRecord(relation: Relation, value: unknown): true {
+  if (isChangeset(value) || isRecord(value))
+    throw new Error(
+      `the onReplace option of embed ${relation.field} of ${relation.owner} is "update", ` +
+        'but it was given a record or a changeset. With "update", the record can only be ' +
+        "updated, with an object of its fields, or set to null.\n\n" +
+        `Got: ${inspect(value)}`,
+    );
+  return true;
+}
+
+type PkFn = (value: unknown) => unknown[];
+
+/** The primary key of a record, a changeset's data, or an object of fields (Ecto's `data_pk`). */
+function dataPk(pks: readonly string[]): PkFn {
+  return (value) => {
+    const source = (isChangeset(value) ? value.data : value) as Record<
+      string,
+      unknown
+    >;
+    return pks.map((pk) => source[pk] ?? null);
+  };
+}
+
+/** The primary key in params, cast where it can be (Ecto's `param_pk`). */
+function paramPk(relation: Relation): PkFn {
+  const { related } = relation;
+  return (params) =>
+    related.primaryKey.map((pk) => {
+      const original = (params as Record<string, unknown>)[pk] ?? null;
+      const result = castValue((related.fields[pk] as AnyField).type, original);
+      return result.ok ? result.value : original;
+    });
+}
+
+/** The primary key of a changeset, counting its changes (Ecto's `change_pk`). */
+function changePk(pks: readonly string[], changeset: AnyChangeset): unknown[] {
+  return pks.map((pk) =>
+    Object.hasOwn(changeset.changes, pk)
+      ? changeset.changes[pk]
+      : changeset.data[pk],
+  );
+}
+
+function pkKey(values: readonly unknown[]): string {
+  return JSON.stringify(values);
+}
+
+function missingPks(values: readonly unknown[]): boolean {
+  return (
+    values.length === 0 ||
+    values.some((value) => value === null || value === undefined)
+  );
+}
+
+/** Ecto's `allowed_actions`: a record with a primary key cannot be inserted again. */
+function allowedActions(values: readonly unknown[]): readonly Action[] {
+  return values.every((value) => value === null || value === undefined)
+    ? ["insert", "update", "delete"]
+    : ["update", "delete"];
+}
+
+/** Ecto's `skip?`: an update that changes nothing. */
+function skip(changeset: AnyChangeset): boolean {
+  return (
+    changeset.valid &&
+    changeset.action === "update" &&
+    Object.keys(changeset.changes).length === 0
+  );
+}
+
+/** Ecto's `cast_or_change`. */
+function castOrChange(
+  relation: Relation,
+  value: unknown,
+  current: unknown,
+  currentPks: PkFn,
+  newPks: PkFn,
+  step: RelationStep,
+): RelationResult {
+  if (relation.type.cardinality === "one") {
+    if (typeof value !== "object" || Array.isArray(value)) return INVALID;
+    return singleChange(
+      relation,
+      value,
+      current as object | null,
+      currentPks,
+      newPks,
+      step,
+    );
+  }
+  if (!Array.isArray(value)) return INVALID;
+  const records = (current ?? []) as readonly object[];
+  if (value.length === 0 && records.length === 0)
+    return { value: [], valid: true };
+  return manyChanges(relation, value, records, currentPks, newPks, step);
+}
+
+function singleChange(
+  relation: Relation,
+  value: object | null,
+  current: object | null,
+  currentPks: PkFn,
+  newPks: PkFn,
+  step: RelationStep,
+): RelationResult {
+  if (value === null)
+    return stepOne(step, null, current, ["update", "delete"], false);
+  if (current === null) return stepOne(step, value, null, ["insert"], false);
+  const pkValues = newPks(value);
+  if (
+    (pkValues.length > 0 && deepEqual(pkValues, currentPks(current))) ||
+    (relation.type.onReplace === "update" && assertNotRecord(relation, value))
+  )
+    return stepOne(step, value, current, allowedActions(pkValues), true);
+  if (onReplace(relation, current) === INVALID) return INVALID;
+  return stepOne(step, value, null, ["insert"], false);
+}
+
+function stepOne(
+  step: RelationStep,
+  value: object | null,
+  current: object | null,
+  allowed: readonly Action[],
+  skippable: boolean,
+): RelationResult {
+  const changeset = step(value, current, allowed, null);
+  if (changeset === INVALID) return INVALID;
+  if (changeset.action === "ignore") return IGNORE;
+  if (skippable && skip(changeset)) return IGNORE;
+  return { value: changeset, valid: changeset.valid };
+}
+
+/** Ecto's `map_changes` for a `t.embedsMany`. */
+function manyChanges(
+  relation: Relation,
+  values: readonly unknown[],
+  records: readonly object[],
+  currentPks: PkFn,
+  newPks: PkFn,
+  step: RelationStep,
+): RelationResult {
+  const pks = relation.related.primaryKey;
+  // The current records by primary key; those without one by position.
+  const current = new Map<string, object>();
+  const ordered: string[] = [];
+  for (const record of records) {
+    const values = currentPks(record);
+    ordered.push(pkKey(values));
+    current.set(
+      values.length === 0 ? `#${current.size}` : pkKey(values),
+      record,
+    );
+  }
+  if (current.size !== records.length)
+    process.emitWarning(
+      `found duplicate primary keys for embed ${relation.field} in ${relation.owner}. ` +
+        "In case of duplicate ids, only the last entry with the same id will be kept. " +
+        `Make sure that all entries in ${relation.field} have an id and the ids are unique between them`,
+    );
+  let next = 0;
+  const popOrdered = (key: string) => {
+    if (ordered[next] === key) next++;
+  };
+  const unique = new Set<string>();
+  const changesets: AnyChangeset[] = [];
+  let valid = true;
+  let skipAll = true;
+  for (const [position, value] of values.entries()) {
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return INVALID;
+    const pkValues = newPks(value);
+    const found = current.get(pkKey(pkValues)) ?? null;
+    if (found !== null) current.delete(pkKey(pkValues));
+    const allowed =
+      found === null ? (["insert"] as const) : allowedActions(pkValues);
+    let changeset = step(value, found, allowed, position);
+    if (changeset === INVALID) return INVALID;
+    if (changeset.action === "ignore") {
+      popOrdered(pkKey(pkValues));
+      continue;
+    }
+    const changed = changePk(pks, changeset);
+    const key = pkKey(changed);
+    if (!missingPks(changed) && unique.has(key)) {
+      for (const pk of pks)
+        changeset = addErrorImpl(changeset, pk, "has already been taken");
+    }
+    changesets.push(changeset);
+    valid &&= changeset.valid;
+    skipAll = found !== null && skipAll && skip(changeset);
+    unique.add(key);
+    popOrdered(key);
+  }
+  skipAll &&= next === ordered.length;
+  // The records left out are replaced; as Ecto, their changesets come first.
+  for (const record of current.values()) {
+    const changeset = step(null, record, ["update", "delete"], null);
+    if (changeset === INVALID) return INVALID;
+    valid &&= changeset.valid;
+    changesets.unshift(changeset);
+    skipAll = false;
+  }
+  if (skipAll) return IGNORE;
+  return { value: changesets, valid };
+}
+
+function putEmbedImpl(
+  changeset: AnyChangeset,
+  field: string,
+  value: unknown,
+): AnyChangeset {
+  const relation = relationOf(changeset, field, "putEmbed");
+  const original = dataField(changeset.data, field);
+  const result = relationChange(relation, value, original);
+  if (result === INVALID)
+    return update(changeset, {
+      errors: [
+        {
+          field,
+          message: "is invalid",
+          meta: { type: expectedType(relation) },
+        },
+        ...changeset.errors,
+      ],
+      valid: false,
+    });
+  const changes = { ...changeset.changes };
+  if (result === IGNORE || sameAsOriginal(result.value, original)) {
+    delete changes[field];
+    return update(changeset, { changes });
+  }
+  changes[field] = result.value;
+  return update(changeset, { changes, valid: changeset.valid && result.valid });
+}
+
+function getEmbedImpl(changeset: AnyChangeset, field: string): unknown {
+  embedTypeOf(changeset, field, "getEmbed");
+  const existing = Object.hasOwn(changeset.changes, field)
+    ? changeset.changes[field]
+    : dataField(changeset.data, field);
+  if (existing === null || existing === undefined) return null;
+  if (Array.isArray(existing))
+    return existing.map((item: object) => toChangeset(item));
+  return toChangeset(existing as object);
+}
+
+/** A field's change as its value: an embed's changesets applied (Ecto's `change_as_field`). */
+function changeAsField(type: Type<unknown>, value: unknown): unknown {
+  if (!isEmbedType(type)) return value;
+  const apply = (changeset: AnyChangeset) =>
+    changeset.action === "replace" || changeset.action === "delete"
+      ? null
+      : changeset.applyChanges();
+  if (type.cardinality === "one")
+    return value === null || value === undefined
+      ? null
+      : apply(value as AnyChangeset);
+  return (value as readonly AnyChangeset[])
+    .map(apply)
+    .filter((record) => record !== null);
+}
+
+/** Warns, as Ecto, that `validateRequired` and `fieldMissing` mean nothing for a `t.embedsMany`. */
+function warnIfEmbedsMany(changeset: AnyChangeset, field: string): void {
+  const type = ensureField(changeset, field);
+  if (isEmbedType(type) && type.cardinality === "many")
+    process.emitWarning(
+      `attempting to determine the presence of embedsMany field ${field} with ` +
+        "validateRequired or fieldMissing, which has no effect. You can give " +
+        "castEmbed the required option to achieve this.",
+    );
+}
+
+function traverseErrorsImpl<R>(
+  changeset: AnyChangeset,
+  fn: (error: ChangesetError, changeset: AnyChangeset) => R,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  // Like Ecto, walk from the oldest error and prepend, so each field lists
+  // its newest error first.
+  for (const error of [...changeset.errors].reverse()) {
+    const messages = (out[error.field] as R[] | undefined) ?? [];
+    messages.unshift(fn(error, changeset));
+    out[error.field] = messages;
+  }
+  // The errors of embeds, in place of the field's own.
+  for (const [field, type] of Object.entries(changeset.types)) {
+    if (!isEmbedType(type)) continue;
+    const value = changeset.changes[field];
+    if (value === null || value === undefined) continue;
+    if (type.cardinality === "one") {
+      const child = traverseErrorsImpl(value as AnyChangeset, fn);
+      if (Object.keys(child).length > 0) out[field] = child;
+    } else {
+      const children = (value as readonly AnyChangeset[]).map((item) =>
+        traverseErrorsImpl(item, fn),
+      );
+      if (children.some((child) => Object.keys(child).length > 0))
+        out[field] = children;
+    }
+  }
+  return out;
+}
+
 export type ApplyResult<D> =
   | { readonly ok: true; readonly value: D }
   | { readonly ok: false; readonly changeset: Changeset<D & object> };
@@ -939,28 +1935,114 @@ export class InvalidChangesetError extends Error {
   readonly changeset: AnyChangeset;
 
   constructor(action: Action, changeset: AnyChangeset) {
-    const errors = changeset.errors
-      .map((e) => `${e.field}: ${e.message}`)
-      .join(", ");
-    const redact = new Set(redactedFields(changeset.data));
+    const errors = errorLines(changeset, "").join(", ");
     // As Ecto's message, show the changes and params, redacted fields hidden.
-    const show = (values: object | null) =>
-      `{ ${Object.entries(values ?? {})
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([key, value]) => {
-          const shown = redact.has(key) ? "**redacted**" : value;
-          return `${key}: ${typeof shown === "string" ? JSON.stringify(shown) : String(shown)}`;
-        })
-        .join(", ")} }`;
+    const params =
+      changeset.params &&
+      redactParams(
+        changeset.params,
+        changeset.types,
+        redactedFields(changeset.data),
+      );
     super(
       `could not perform ${action} because changeset is invalid: ${errors}\n\n` +
-        `Applied changes\n\n    ${show(changeset.changes)}\n\n` +
-        `Params\n\n    ${show(changeset.params)}`,
+        `Applied changes\n\n    ${showValue(redactChanges(changeset))}\n\n` +
+        `Params\n\n    ${showValue(params ?? {})}`,
     );
     this.name = "InvalidChangesetError";
     this.action = action;
     this.changeset = changeset;
   }
+}
+
+/** The errors of a changeset and its embeds, as `field: message`, `embed.field: message`. */
+function errorLines(changeset: AnyChangeset, prefix: string): string[] {
+  const lines = changeset.errors.map(
+    (error) => `${prefix}${error.field}: ${error.message}`,
+  );
+  for (const [field, value] of Object.entries(changeset.changes)) {
+    if (!isEmbedType(changeset.types[field] as Type<unknown>)) continue;
+    if (isChangeset(value))
+      lines.push(...errorLines(value, `${prefix}${field}.`));
+    else if (Array.isArray(value))
+      for (const [index, item] of value.entries())
+        lines.push(...errorLines(item, `${prefix}${field}[${index}].`));
+  }
+  return lines;
+}
+
+const REDACTED = "**redacted**";
+
+/** A changeset's changes with redacted fields hidden, and those of its embeds. */
+function redactChanges(changeset: AnyChangeset): Record<string, unknown> {
+  const redact = new Set(redactedFields(changeset.data));
+  const out: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(changeset.changes)) {
+    out[field] = redact.has(field)
+      ? REDACTED
+      : isChangeset(value)
+        ? redactChanges(value)
+        : Array.isArray(value) && value.every(isChangeset)
+          ? value.map(redactChanges)
+          : value;
+  }
+  return out;
+}
+
+/**
+ * Params with the redacted fields hidden, through embeds too (Ecto's
+ * `redact_params`): the params of a `t.embedsMany` may be a list or an
+ * object keyed by position.
+ */
+function redactParams(
+  params: Readonly<Record<string, unknown>>,
+  types: Types,
+  redact: readonly string[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...params };
+  for (const field of redact)
+    if (Object.hasOwn(out, field)) out[field] = REDACTED;
+  for (const [field, type] of Object.entries(types)) {
+    if (
+      !isEmbedType(type) ||
+      !Object.hasOwn(out, field) ||
+      redact.includes(field)
+    )
+      continue;
+    const related = type.related;
+    const relatedTypes = schemaTypes(related);
+    const one = (value: unknown) =>
+      isPlainObject(value)
+        ? redactParams(value, relatedTypes, related.redactFields)
+        : value;
+    const value = out[field];
+    out[field] =
+      type.cardinality === "one"
+        ? one(value)
+        : Array.isArray(value)
+          ? value.map(one)
+          : isPlainObject(value)
+            ? Object.fromEntries(
+                Object.entries(value).map(([key, item]) => [key, one(item)]),
+              )
+            : value;
+  }
+  return out;
+}
+
+/** A value of the message of `InvalidChangesetError`. */
+function showValue(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(showValue).join(", ")}]`;
+  if (isPlainObject(value) && getMeta(value) === undefined) {
+    const entries = Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => `${key}: ${showValue(item)}`);
+    return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+  }
+  return typeof value === "object" && value !== null
+    ? inspect(value, { breakLength: Number.POSITIVE_INFINITY })
+    : String(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -1664,4 +2746,224 @@ function optimisticLockImpl(
   return update(prepared, {
     filters: { ...prepared.filters, [field]: current },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Embeds in the Repo (Ecto.Embedded's prepare, Relation.surface_changes)
+// ---------------------------------------------------------------------------
+
+/**
+ * On insert, a record's non-null fields count as changes, and its embeds as
+ * changesets inserting them (Ecto's `Relation.surface_changes`).
+ *
+ * @internal
+ */
+export function surfaceChanges(
+  changeset: AnyChangeset,
+  fields: readonly string[],
+): AnyChangeset {
+  const changes: Record<string, unknown> = { ...changeset.changes };
+  const errors: ChangesetError[] = [];
+  let valid = changeset.valid;
+  const data = changeset.data as Record<string, unknown>;
+  for (const field of fields) {
+    if (Object.hasOwn(changes, field)) continue;
+    const type = changeset.types[field];
+    const value = data[field];
+    if (type !== undefined && isEmbedType(type)) {
+      const relation = relationOf(changeset, field, "insert");
+      assertNoChangesetInData(relation, value);
+      const empty = type.cardinality === "one" ? null : [];
+      const result = relationChange(relation, value ?? empty, empty);
+      if (result === INVALID)
+        errors.push({
+          field,
+          message: "is invalid",
+          meta: { type: expectedType(relation) },
+        });
+      else if (result !== IGNORE && !sameAsOriginal(result.value, empty)) {
+        changes[field] = result.value;
+        valid &&= result.valid;
+      }
+    } else if (value !== null && value !== undefined) changes[field] = value;
+  }
+  if (errors.length === 0) return update(changeset, { changes, valid });
+  return update(changeset, {
+    changes,
+    errors: [...errors, ...changeset.errors],
+    valid: false,
+  });
+}
+
+/** Ecto's `assert_no_changeset_in_data!`: changesets of embeds go in the changes. */
+function assertNoChangesetInData(relation: Relation, value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoChangesetInData(relation, item);
+  } else if (isChangeset(value)) {
+    throw new TypeError(
+      `expected ${relation.field} in ${relation.owner} to contain records, got a changeset. ` +
+        "Changesets of embeds must be given as changes, for example with putEmbed",
+    );
+  } else if (isPlainObject(value) && !isRecord(value)) {
+    // Records are checked when they are surfaced in turn.
+    for (const item of Object.values(value))
+      assertNoChangesetInData(relation, item);
+  }
+}
+
+/** The names of a changeset's embed fields. */
+function embedFields(changeset: AnyChangeset): string[] {
+  return Object.keys(changeset.types).filter((field) =>
+    isEmbedType(changeset.types[field] as Type<unknown>),
+  );
+}
+
+/**
+ * Whether a changed embed, at any depth, has prepare functions, so the write
+ * runs in a transaction (Ecto's `Ecto.Embedded.prepare?`).
+ *
+ * @internal
+ */
+export function embedsPrepare(changeset: AnyChangeset): boolean {
+  return embedFields(changeset).some((field) => {
+    if (!Object.hasOwn(changeset.changes, field)) return false;
+    const value = changeset.changes[field];
+    const items = Array.isArray(value) ? value : [value];
+    return items.some(
+      (item) =>
+        isChangeset(item) && (item.prepare.length > 0 || embedsPrepare(item)),
+    );
+  });
+}
+
+/**
+ * The records that the changed embeds of a changeset write: changesets
+ * applied, with their ids and timestamps generated, and the records replaced
+ * or deleted left out (Ecto's `Ecto.Embedded.prepare`). `runPrepare` runs the
+ * prepare functions of a changeset.
+ *
+ * @internal
+ */
+export async function prepareEmbeds(
+  changeset: AnyChangeset,
+  repoAction: "insert" | "update",
+  runPrepare: (changeset: AnyChangeset) => Promise<AnyChangeset>,
+): Promise<Record<string, unknown>> {
+  const prepared: Record<string, unknown> = {};
+  for (const field of embedFields(changeset)) {
+    if (!Object.hasOwn(changeset.changes, field)) continue;
+    const type = changeset.types[field] as EmbedType;
+    const value = changeset.changes[field];
+    const each = async (child: AnyChangeset): Promise<object | null> => {
+      const action = normalizeAction(child.action, repoAction, type);
+      const ran = await runPrepare(update(child, { repo: changeset.repo }));
+      return toRecord(ran, action, type.related, runPrepare);
+    };
+    if (type.cardinality === "one") {
+      prepared[field] =
+        value === null || value === undefined
+          ? null
+          : await each(value as AnyChangeset);
+    } else {
+      const records: object[] = [];
+      for (const child of value as readonly AnyChangeset[]) {
+        const record = await each(child);
+        if (record !== null) records.push(record);
+      }
+      prepared[field] = records;
+    }
+  }
+  return prepared;
+}
+
+function normalizeAction(
+  action: Action | null,
+  repoAction: "insert" | "update",
+  type: EmbedType,
+): Action | null {
+  if (action === "replace" && type.onReplace === "delete") return "delete";
+  if (action === "update" && repoAction === "insert") return "insert";
+  return action;
+}
+
+/** Ecto's `Ecto.Embedded.to_struct`. */
+async function toRecord(
+  changeset: AnyChangeset,
+  action: Action | null,
+  related: AnyEmbeddedSchema,
+  runPrepare: (changeset: AnyChangeset) => Promise<AnyChangeset>,
+): Promise<object | null> {
+  if (!changeset.valid)
+    throw new Error(
+      `changeset for embedded ${schemaName(related)} is invalid, ` +
+        "but the parent changeset was not marked as invalid",
+    );
+  if (getMeta(changeset.data)?.schema !== related)
+    throw new TypeError(
+      `expected changeset for embedded schema ${schemaName(related)}, ` +
+        `got: ${inspect(changeset.data)}`,
+    );
+  if (action === "update" && Object.keys(changeset.changes).length === 0)
+    return changeset.data;
+  if (action === "delete" || action === "replace") return null;
+
+  const surfaced =
+    action === "insert"
+      ? surfaceChanges(changeset, related.persistedFields)
+      : changeset;
+  const embeds = await prepareEmbeds(
+    surfaced,
+    action === "insert" ? "insert" : "update",
+    runPrepare,
+  );
+  const changes = { ...surfaced.changes, ...embeds };
+  if (action === "update") {
+    const data = surfaced.data as Record<string, unknown>;
+    if (
+      related.primaryKey.some(
+        (pk) => data[pk] === null || data[pk] === undefined,
+      )
+    )
+      throw new NoPrimaryKeyValueError(surfaced.data);
+  }
+  Object.assign(
+    changes,
+    autogenerateChanges(
+      related,
+      action === "insert" ? "insert" : "update",
+      changes,
+    ),
+  );
+  return Object.assign(putMeta(surfaced.data, { state: "loaded" }), changes);
+}
+
+/**
+ * Values generated by ekto for fields without a change, one value per
+ * generator, so `inserted_at` and `updated_at` match (Ecto's
+ * `autogenerate_changes`).
+ *
+ * @internal
+ */
+export function autogenerateChanges(
+  schema: AnyRecordSchema,
+  action: "insert" | "update",
+  changes: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const groups = new Map<() => unknown, string[]>();
+  const fields =
+    action === "insert" ? schema.autogenerateFields : schema.autoupdateFields;
+  for (const field of fields) {
+    if (Object.hasOwn(changes, field)) continue;
+    const { options } = schema.fields[field] as AnyField;
+    const generate = (
+      action === "insert" ? options.autogenerate : options.autoupdate
+    ) as () => unknown;
+    groups.set(generate, [...(groups.get(generate) ?? []), field]);
+  }
+  const generated: Record<string, unknown> = {};
+  for (const [generate, group] of groups) {
+    const value = generate();
+    for (const field of group) generated[field] = value;
+  }
+  return generated;
 }

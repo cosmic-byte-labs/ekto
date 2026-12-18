@@ -312,6 +312,19 @@ describe("Repo on Postgres", { skip: skipWithoutPg }, () => {
       assert.match(queries[0]?.sql ?? "", /SET "updated_at" = \$1/);
       assert.ok(forced.updated_at && user.updated_at);
       assert.ok(forced.updated_at >= user.updated_at);
+
+      // As Ecto's repo_opts, the changeset's repoOptions (castEmbed's
+      // forceUpdateOnChange sets force) are defaults for the options.
+      const repoForced = new Changeset({
+        ...change(user),
+        repoOptions: { force: true },
+      });
+      queries = [];
+      await Repo.updateOrThrow(repoForced);
+      assert.equal(queries.length, 1);
+      queries = [];
+      await Repo.updateOrThrow(repoForced, { force: false });
+      assert.equal(queries.length, 0);
     });
 
     test("throws when given a record instead of a changeset", async () => {

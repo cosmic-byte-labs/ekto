@@ -95,6 +95,65 @@ As in Ecto, a message can carry metadata for the error: `{ message: ["%{name} is
 shared like any other. A step that takes options is a function that returns the step, such as
 a `maxWords(field, max)` of yours: `.pipe(maxWords("title", 12))`.
 
+## Embeds
+
+`castEmbed` casts the params of an embed field (Ecto's `cast_embed`). The params of each record go
+to the embedded schema's `static changeset(record, params)`, or to the `with` function given:
+
+```ts
+import { cast, embeddedSchema, type New, schema, t } from "ekto";
+
+type Params = Record<string, unknown>;
+
+class Address extends embeddedSchema({
+  street: t.string(),
+  city: t.string(),
+}) {
+  static changeset(address: New<typeof Address>, params: Params) {
+    return cast(address, params, ["street", "city"]).validateRequired([
+      "street",
+      "city",
+    ]);
+  }
+}
+
+const Order = schema("orders", {
+  id: t.id(),
+  shipping: t.embedsOne(Address, { onReplace: "update" }),
+  billing: t.embedsMany(Address, { onReplace: "delete" }),
+});
+
+const cs = cast(Order.new(), params, [])
+  .castEmbed("shipping", { required: true })
+  .castEmbed("billing", {
+    with: (address, params) => cast(address, params, ["street"]),
+  });
+```
+
+The changes of an embed field are changesets, one for each record, with the action the Repo
+takes: `"insert"` for a new record, `"update"` for a record of the data whose params match its
+primary key, and `"replace"` for a record of the data that the params leave out. What a replaced
+record becomes is the field's `onReplace`: `"raise"` (the default) throws, `"markAsInvalid"`
+adds an `"is invalid"` error, `"delete"` drops it, and, for `t.embedsOne`, `"update"` casts the
+params onto it. A `t.embedsMany` also takes its params as an object of indexed params, as forms
+send them, ordered by their keys; `sortParam` and `dropParam` name the params that reorder and
+drop records.
+
+An embed whose changeset is invalid makes the parent invalid, and `traverseErrors` gives its
+messages under the field:
+
+```ts
+cs.traverseErrors();
+// {
+//   shipping: { city: ["can't be blank"] },
+//   billing: [{}, { street: ["can't be blank"] }],
+// }
+```
+
+`putEmbed(field, value)` sets an embed from records, changesets or plain objects of its fields,
+and `getEmbed(field)` gives its changesets (`getEmbed(field, "record")`, its records with the
+changes applied). `applyChanges` and `applyAction` apply the changes of embeds too.
+
 ## Constraints
 
 Validations run in memory. Constraints are checked by the database, and the changeset says how

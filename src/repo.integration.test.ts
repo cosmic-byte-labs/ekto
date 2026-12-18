@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { sql } from "kysely";
-import { cast, change } from "./changeset.ts";
+import { type AnyChangeset, Changeset, cast, change } from "./changeset.ts";
 import { ConstraintError, NoResultsError, StaleEntryError } from "./errors.ts";
 import {
   Barebone,
@@ -12,15 +12,17 @@ import {
   CompositePk,
   Custom,
   from,
+  type Item,
   integrationSuites,
   kysely,
+  Order,
   Permalink,
   Post,
   PostUserCompositePk,
   User,
 } from "./integration.test-helper.ts";
 import { Multi } from "./multi.ts";
-import { getMeta, putMeta, schema, t } from "./schema.ts";
+import { getMeta, type New, putMeta, schema, t } from "./schema.ts";
 import { CastError } from "./type.ts";
 
 const byId = <R extends { id: unknown }>(records: readonly R[]) =>
@@ -499,6 +501,43 @@ integrationSuites("RepoTest", "ekto_int_repo", (s) => {
       exception.message,
       /The changeset has not defined any constraint\./,
     );
+  });
+
+  test("insert and update with embeds during failing child foreign key", {
+    skip: s.excluded("foreign_key_constraint"),
+  }, async () => {
+    // ekto has no cast_assoc: Ecto's failing child, a permalink with post_id
+    // 0, is here the order's own permalink_id.
+    const { repo } = s;
+    const orderChangeset = (
+      order: New<typeof Order>,
+      params: Record<string, unknown>,
+    ) =>
+      cast(order, params, ["permalink_id"])
+        .castEmbed("item", {
+          with: (item: New<typeof Item>, params) =>
+            cast(item, params, ["price"]),
+        })
+        .foreignKeyConstraint("permalink_id");
+    const isChangeset = (value: unknown): value is AnyChangeset =>
+      value instanceof Changeset;
+
+    const inserted = await repo.insert(
+      orderChangeset(Order.new(), { item: { price: 10 }, permalink_id: 0 }),
+    );
+    assert.ok(!inserted.ok);
+    assert.ok(isChangeset(inserted.changeset.changes.item));
+
+    const order = await repo.insertOrThrow(orderChangeset(Order.new(), {}));
+    const changeset = orderChangeset(order, {
+      item: { price: 10 },
+      permalink_id: 0,
+    });
+    assert.ok(isChangeset(changeset.changes.item));
+
+    const updated = await repo.update(changeset);
+    assert.ok(!updated.ok);
+    assert.ok(isChangeset(updated.changeset.changes.item));
   });
 
   test("get(!)", async () => {

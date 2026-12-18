@@ -7,6 +7,8 @@ import { change } from "./changeset.ts";
 import {
   Custom,
   from,
+  Item,
+  ItemColor,
   integrationSuites,
   kysely,
   Order,
@@ -647,6 +649,143 @@ integrationSuites("TypeTest", "ekto_int_type", (s) => {
       Order.new({ meta: { tags: [{ name: "red" }, { name: "green" }] } }),
     );
     assert.equal(await orderIdWhere(path("tags", 0, "name"), "red"), order.id);
+  });
+
+  test("embeds one", { skip: s.excluded("map_type") }, async () => {
+    const { repo } = s;
+    const item = Item.new({ price: 123, valid_at: "2014-01-16" });
+    const order = await repo.insertOrThrow(
+      change(Order.new()).putEmbed("item", item),
+    );
+
+    let dbitem = (await repo.getOrThrow(Order, order.id)).item;
+    assert.ok(dbitem);
+    assert.equal(dbitem.reference, item.reference);
+    assert.equal(dbitem.price, item.price);
+    assert.equal(dbitem.valid_at, item.valid_at);
+    assert.ok(dbitem.id);
+
+    dbitem = (await repo.all(from(Order).select("item")))[0]?.item ?? null;
+    assert.ok(dbitem);
+    assert.equal(dbitem.reference, item.reference);
+    assert.equal(dbitem.price, item.price);
+    assert.equal(dbitem.valid_at, item.valid_at);
+    assert.ok(dbitem.id);
+
+    const updated = change(dbitem, { price: 456 }).applyChanges();
+    assert.equal(
+      (await repo.updateAll(Order, { set: { item: updated } })).count,
+      1,
+    );
+    assert.equal((await repo.getOrThrow(Order, order.id)).item?.price, 456);
+  });
+
+  test("json_extract_path with embeds", {
+    skip: s.excluded("map_type", "json_extract_path"),
+  }, async () => {
+    await s.repo.insertOrThrow(
+      Order.new({ items: [Item.new({ valid_at: "2020-01-01" })] }),
+    );
+    assert.equal(
+      await extract(sql`items #> ${["0", "valid_at"]}::text[]`),
+      "2020-01-01",
+    );
+  });
+
+  test("embeds one with custom type", {
+    skip: s.excluded("map_type", "map_type_schemaless"),
+  }, async () => {
+    const { repo } = s;
+    const item = Item.new({ price: 123, reference: "PREFIX-EXAMPLE" });
+    const order = await repo.insertOrThrow(
+      change(Order.new()).putEmbed("item", item),
+    );
+
+    const dbitem = (await repo.getOrThrow(Order, order.id)).item;
+    assert.equal(dbitem?.reference, "PREFIX-EXAMPLE");
+    const rows = await repo.all(from("orders").select("item"));
+    assert.equal(rows.length, 1);
+    assert.equal(
+      (rows[0]?.item as { reference: string } | undefined)?.reference,
+      "EXAMPLE",
+    );
+  });
+
+  test("empty embeds one", { skip: s.excluded("map_type") }, async () => {
+    const { repo } = s;
+    const order = await repo.insertOrThrow(Order.new());
+    assert.equal(order.item, null);
+    assert.equal((await repo.getOrThrow(Order, order.id)).item, null);
+  });
+
+  test("embeds many", {
+    skip: s.excluded("map_type", "array_type"),
+  }, async () => {
+    const { repo } = s;
+    const item = Item.new({ price: 123, valid_at: "2014-01-16" });
+    const tag = await repo.insertOrThrow(
+      change(Tag.new()).putEmbed("items", [item]),
+    );
+
+    let [dbitem] = (await repo.getOrThrow(Tag, tag.id)).items;
+    assert.ok(dbitem);
+    assert.equal(dbitem.price, item.price);
+    assert.equal(dbitem.valid_at, item.valid_at);
+    assert.ok(dbitem.id);
+
+    const all = (await repo.all(from(Tag).select("items"))).map((t) => t.items);
+    assert.equal(all.length, 1);
+    [dbitem] = all[0] ?? [];
+    assert.ok(dbitem);
+    assert.equal(dbitem.price, item.price);
+    assert.equal(dbitem.valid_at, item.valid_at);
+    assert.ok(dbitem.id);
+
+    const updated = change(dbitem, { price: 456 }).applyChanges();
+    assert.equal(
+      (await repo.updateAll(Tag, { set: { items: [updated] } })).count,
+      1,
+    );
+    assert.equal((await repo.getOrThrow(Tag, tag.id)).items[0]?.price, 456);
+  });
+
+  test("empty embeds many", {
+    skip: s.excluded("map_type", "array_type"),
+  }, async () => {
+    const { repo } = s;
+    const tag = await repo.insertOrThrow(Tag.new());
+    assert.deepEqual(tag.items, []);
+    assert.deepEqual((await repo.getOrThrow(Tag, tag.id)).items, []);
+  });
+
+  test("nested embeds", {
+    skip: s.excluded("map_type", "array_type"),
+  }, async () => {
+    const { repo } = s;
+    const red = ItemColor.new({ name: "red" });
+    const blue = ItemColor.new({ name: "blue" });
+    const item = Item.new({ primary_color: red, secondary_colors: [blue] });
+    const order = await repo.insertOrThrow(
+      change(Order.new()).putEmbed("item", item),
+    );
+
+    let dbitem = (await repo.getOrThrow(Order, order.id)).item;
+    assert.equal(dbitem?.primary_color?.name, "red");
+    assert.deepEqual(
+      dbitem?.secondary_colors.map((c) => c.name),
+      ["blue"],
+    );
+    assert.ok(dbitem?.id);
+    assert.ok(dbitem?.primary_color?.id);
+
+    dbitem = (await repo.all(from(Order).select("item")))[0]?.item ?? null;
+    assert.equal(dbitem?.primary_color?.name, "red");
+    assert.deepEqual(
+      dbitem?.secondary_colors.map((c) => c.name),
+      ["blue"],
+    );
+    assert.ok(dbitem?.id);
+    assert.ok(dbitem?.primary_color?.id);
   });
 
   test("decimal type", { skip: s.excluded("decimal_type") }, async () => {

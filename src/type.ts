@@ -68,6 +68,13 @@ export interface Type<T, P extends PrimitiveType = PrimitiveType> {
    * `autogenerate/0` callback), e.g. a new UUID.
    */
   autogenerate?(): T;
+  /**
+   * How a value of the type is kept inside an embed's JSON (Ecto's
+   * `embed_as/1`): `"self"`, the default, keeps the runtime value as JSON
+   * gives it and casts it back on load; `"dump"` keeps what `dump` returns
+   * and loads it with `load`.
+   */
+  readonly embedAs?: "self" | "dump";
 }
 
 /** The runtime value type of a `Type`. */
@@ -167,6 +174,80 @@ export function equalValues<T>(
 ): boolean {
   if (isNil(a) || isNil(b)) return isNil(a) && isNil(b);
   return type.equal ? type.equal(a, b) : deepEqual(a, b);
+}
+
+/** An array type made by `array(of)`. */
+function isArrayType(type: Type<unknown>): type is ArrayType<unknown> {
+  return Array.isArray(type.type) && "of" in type;
+}
+
+/**
+ * Dumps a value for an embed's JSON (Ecto's `embedded_dump/3`). A type that
+ * embeds as `"dump"` is dumped; one that embeds as itself keeps its value,
+ * but for date-times, which become ISO 8601 strings. `null` stays `null`, and
+ * an array dumps each element.
+ */
+export function embeddedDump<T>(
+  type: Type<T>,
+  value: unknown,
+): CastResult<unknown> {
+  if (isNil(value)) return ok(null);
+  if (isArrayType(type)) {
+    if (!Array.isArray(value)) return error();
+    const out: unknown[] = [];
+    for (const item of value) {
+      const result = embeddedDump(type.of, item);
+      if (!result.ok) return result;
+      out.push(result.value);
+    }
+    return ok(out);
+  }
+  if (type.embedAs === "dump") return type.dump(value);
+  if (value instanceof Uint8Array) {
+    // As Jason in Ecto, JSON has no bytes.
+    throw new TypeError(
+      "cannot keep binary data in an embed's JSON; " +
+        'use a custom type with embedAs: "dump" that encodes it, e.g. as base64',
+    );
+  }
+  if (value instanceof Date) {
+    if (type.type === "utcDatetime") {
+      const result = dumpUtcDatetime(value);
+      return result.ok
+        ? ok((result.value as Date).toISOString().replace(/\.000Z$/, "Z"))
+        : result;
+    }
+    if (Number.isNaN(value.getTime())) return error();
+    return ok(value.toISOString());
+  }
+  return ok(value);
+}
+
+/**
+ * Loads a value from an embed's JSON (Ecto's `embedded_load/3`): a type that
+ * embeds as `"dump"` is loaded, one that embeds as itself is cast, so an ISO
+ * 8601 string becomes a `Date` again. `null` loads as `null`, and an array
+ * loads each element.
+ */
+export function embeddedLoad<T>(
+  type: Type<T>,
+  value: unknown,
+): CastResult<T | null> {
+  if (isNil(value)) return ok(null);
+  if (isArrayType(type)) {
+    if (!Array.isArray(value)) return error();
+    const out: unknown[] = [];
+    for (const item of value) {
+      const result = embeddedLoad(type.of, item);
+      if (!result.ok) return result;
+      out.push(result.value);
+    }
+    return ok(out as T);
+  }
+  if (type.embedAs === "dump") return type.load(value);
+  const result = type.cast(value);
+  // As Ecto, a custom error from cast is just a failed load.
+  return result.ok ? result : error();
 }
 
 /**

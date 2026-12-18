@@ -27,6 +27,8 @@ test("types holds the built-in types and what a custom type needs", async () => 
     "date",
     "decimal",
     "dumpValue",
+    "embeddedDump",
+    "embeddedLoad",
     "enum",
     "equalValues",
     "error",
@@ -58,6 +60,8 @@ test("the entry point keeps internals to itself", async () => {
     "castValueOrThrow",
     "loadValue",
     "dumpValue",
+    "embeddedDump",
+    "embeddedLoad",
     "equalValues",
   ])
     assert.equal(ekto[name], undefined, name);

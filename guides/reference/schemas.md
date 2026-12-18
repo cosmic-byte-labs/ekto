@@ -110,6 +110,62 @@ reached, each once. The associations on the way are loaded on the records too. A
 to the preload refines the last of them, and `repo.assoc(users, "comments")` is the query of
 the comments reached.
 
+## Embedded schemas
+
+`embeddedSchema(fields)` defines a schema without a table (Ecto's `embedded_schema`). Its records
+are kept inside a field of another record, as JSON: one record with `t.embedsOne`, a list with
+`t.embedsMany`.
+
+```ts
+import { embeddedSchema, schema, t } from "ekto";
+
+export const Address = embeddedSchema({
+  street: t.string(),
+  city: t.string(),
+});
+
+export const LineItem = embeddedSchema({
+  sku: t.string(),
+  quantity: t.integer({ default: 1 }),
+  ...t.timestamps(),
+});
+
+export const Order = schema("orders", {
+  id: t.id(),
+  shipping: t.embedsOne(Address, { onReplace: "update" }),
+  lines: t.embedsMany(LineItem, { onReplace: "delete" }),
+});
+```
+
+A `t.embedsOne` field is `null` until set, and a `t.embedsMany` field defaults to `[]`. As in
+Ecto, an embedded record has an `id` UUID primary key, which the Repo generates when it first
+writes the record; pass `embeddedSchema(fields, { primaryKey: false })` for records without one.
+The Repo also sets the embedded records' timestamps, and runs their `prepareChanges` functions,
+in the parent's transaction. A schema embedding itself, or one defined later, is given as a
+function: `t.embedsMany(() => Comment)`.
+
+The column of an embed is a `map`: `jsonb` on PostgreSQL and `TEXT` on SQLite. A `t.embedsMany`
+column defaults to an empty list:
+
+```ts
+m.create(table("orders"), (t) => {
+  t.add("id", "bigserial", { primaryKey: true });
+  t.add("shipping", "map");
+  t.add("lines", "map", { default: [] });
+});
+```
+
+The fields of an embedded record are written as JSON gives them: dates as ISO 8601 strings,
+decimals as strings, and the fields of nested embeds as objects. They are loaded back with their
+types, as the fields of a row are. A custom type can choose its JSON with `embedAs: "dump"`, which
+writes the value its `dump` gives. A `binary` field cannot be embedded as it is: give it a custom
+type that dumps it to text, base64 for example.
+
+Embedded schemas are not tables: the Repo and queries do not take them. They can also be used on
+their own, to validate data that is not stored as it comes, such as a form (see
+[Data mapping and validation](../howtos/data-mapping-and-validation.md)). `embed(Order, "lines")`
+describes an embed field: its related schema, its cardinality and its `onReplace`.
+
 ## Checking schemas against the database
 
 A schema says what its table's columns hold, and TypeScript trusts it: a field declared

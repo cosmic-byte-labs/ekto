@@ -18,7 +18,7 @@ import { parseArgs } from "node:util";
 import type { MigrationLockStrategy } from "../adapter.ts";
 import { checkSchemas } from "../check.ts";
 import { createRepo, type RepoConfig } from "../repo.ts";
-import { type AnySchema, isSchema } from "../schema.ts";
+import { type AnySchema, isTableSchema } from "../schema.ts";
 import {
   generate,
   generateSchema,
@@ -180,7 +180,7 @@ async function exportedSchemas(paths: readonly string[]): Promise<AnySchema[]> {
     for (const file of await moduleFiles(path)) {
       const module = await import(pathToFileURL(resolve(file)).href);
       for (const value of Object.values(module))
-        if (isSchema(value)) schemas.add(value);
+        if (isTableSchema(value)) schemas.add(value);
     }
   return [...schemas];
 }

@@ -12,6 +12,8 @@ export {
   date,
   decimal,
   dumpValue,
+  embeddedDump,
+  embeddedLoad,
   enumOf as enum,
   equalValues,
   error,

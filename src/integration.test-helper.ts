@@ -21,7 +21,7 @@ import { postgres } from "./postgres/index.ts";
 import { pgUrl, skipWithoutPg } from "./postgres.test-helper.ts";
 import { queries } from "./query.ts";
 import { createRepo, type Repo } from "./repo.ts";
-import { schema, t } from "./schema.ts";
+import { embeddedSchema, schema, t } from "./schema.ts";
 import { sqlite } from "./sqlite/index.ts";
 import { error, ok, type Type } from "./type.ts";
 
@@ -93,16 +93,46 @@ export const Barebone = schema("barebones", {
   num: t.integer({ nullable: true }),
 });
 
+/** Ecto's `PrefixedString`: stored without its prefix, also in embeds. */
+export const PrefixedString: Type<string, "string"> = {
+  type: "string",
+  embedAs: "dump",
+  cast: (value) => (typeof value === "string" ? ok(value) : error()),
+  load: (value) =>
+    typeof value === "string" ? ok(`PREFIX-${value}`) : error(),
+  dump: (value) =>
+    typeof value === "string" && value.startsWith("PREFIX-")
+      ? ok(value.slice("PREFIX-".length))
+      : error(),
+};
+
+/** Ecto's `ItemColor`: nested embeds. */
+export const ItemColor = embeddedSchema({
+  name: t.string({ nullable: true }),
+});
+
+/** Ecto's `Item`, without its `belongs_to :user`: ekto embeds have no associations. */
+export const Item = embeddedSchema({
+  reference: t.custom(PrefixedString, { nullable: true }),
+  price: t.integer({ nullable: true }),
+  valid_at: t.date({ nullable: true }),
+  primary_color: t.embedsOne(ItemColor),
+  secondary_colors: t.embedsMany(ItemColor),
+});
+
 export const Tag = schema("tags", {
   id: t.id(),
   ints: t.array(t.integer, { nullable: true }),
   uuids: t.array(t.uuid, { default: [], nullable: true }),
+  items: t.embedsMany(Item),
 });
 
-/** Ecto's field `metadata` has `source: :meta`; the embeds are left out. */
+/** Ecto's field `metadata` has `source: :meta`. */
 export const Order = schema("orders", {
   id: t.id(),
   label: t.string({ nullable: true }),
+  item: t.embedsOne(Item),
+  items: t.embedsMany(Item),
   meta: t.map({ nullable: true }),
   permalink_id: t.integer({ nullable: true }),
 });
@@ -216,7 +246,8 @@ function migration(m: MigrationContext) {
     id(c);
     c.add("ints", ["array", "integer"]);
     c.add("uuids", ["array", "uuid"], { default: [] });
-    c.add("items", ["array", "map"]);
+    // Ecto's {:array, :map}: ekto stores a t.embedsMany as one JSON value.
+    c.add("items", "map");
   });
   m.create(table("composite_pk"), (c) => {
     c.add("a", "integer", { primaryKey: true });
