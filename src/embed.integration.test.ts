@@ -68,7 +68,7 @@ const PG_DDL = `
     id bigserial PRIMARY KEY,
     x varchar(255),
     embed jsonb,
-    embeds jsonb NOT NULL DEFAULT '[]'
+    embeds jsonb DEFAULT '[]'
   );
   CREATE UNIQUE INDEX my_schema_x_index ON my_schema (x)`;
 const SQLITE_DDL = `
@@ -76,7 +76,7 @@ const SQLITE_DDL = `
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     x TEXT,
     embed TEXT,
-    embeds TEXT NOT NULL DEFAULT '[]'
+    embeds TEXT DEFAULT '[]'
   );
   CREATE UNIQUE INDEX my_schema_x_index ON my_schema (x)`;
 
@@ -302,6 +302,25 @@ for (const backend of backends)
         change(MySchema.new()).putEmbed("embed", embed),
       );
       assert.equal(record.embed?.sub_embed?.y, "xyz");
+    });
+
+    test("a null embeds_many column is read back as an empty list", async () => {
+      // Ecto.Embedded.load(nil, many) is []: also for the fields a write
+      // returns, where the column has no default.
+      const inserted = await TestRepo.insertOrThrow(MySchema.new());
+      await sql`UPDATE my_schema SET embeds = NULL WHERE id = ${inserted.id}`.execute(
+        TestRepo.kysely,
+      );
+      const loaded = await TestRepo.getOrThrow(MySchema, inserted.id);
+      assert.deepEqual(loaded.embeds, []);
+      const updated = await TestRepo.updateOrThrow(change(loaded, { x: "n" }), {
+        returning: true,
+      });
+      assert.deepEqual(updated.embeds, []);
+      const deleted = await TestRepo.deleteOrThrow(updated, {
+        returning: true,
+      });
+      assert.deepEqual(deleted.embeds, []);
     });
 
     test("handles replaced embeds on insert", async () => {

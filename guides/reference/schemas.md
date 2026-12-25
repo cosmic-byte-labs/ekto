@@ -141,7 +141,8 @@ A `t.embedsOne` field is `null` until set, and a `t.embedsMany` field defaults t
 Ecto, an embedded record has an `id` UUID primary key, which the Repo generates when it first
 writes the record; pass `embeddedSchema(fields, { primaryKey: false })` for records without one.
 The Repo also sets the embedded records' timestamps, and runs their `prepareChanges` functions,
-in the parent's transaction. A schema embedding itself, or one defined later, is given as a
+in the parent's transaction. `insertAll` and `updateAll` do neither, as in Ecto: they write the
+embedded records as given, so give them their ids. A schema embedding itself, or one defined later, is given as a
 function: `t.embedsMany(() => Comment)`.
 
 The column of an embed is a `map`: `jsonb` on PostgreSQL and `TEXT` on SQLite. A `t.embedsMany`

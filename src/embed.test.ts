@@ -853,6 +853,33 @@ describe("castEmbed: embedsMany", () => {
 // ---------------------------------------------------------------------------
 
 describe("embeds: others", () => {
+  test("changed with an embed", () => {
+    // Ecto's changed?/3: relation_changed?, and no options for a relation.
+    const base = change(newAuthor());
+    assert.equal(base.changed("profile"), false);
+    const cs = base.putEmbed("profile", Profile.new());
+    assert.equal(cs.changed("profile"), true);
+    assert.throws(
+      () => cs.changed("profile", { to: Profile.new() }),
+      (error) =>
+        error instanceof TypeError &&
+        error.message === "invalid options for embed field",
+    );
+    assert.throws(
+      () => cs.changed("profile", { from: null }),
+      /invalid options for embed field/,
+    );
+    // Without a change, the options are not looked at.
+    assert.equal(base.changed("profile", { from: null }), false);
+    assert.equal(
+      change(newAuthor({ profile: Profile.new() }))
+        .putEmbed("profile", null)
+        .changed("profile"),
+      true,
+    );
+    assert.equal(base.putEmbed("posts", [Post.new()]).changed("posts"), true);
+  });
+
   test("validateRequired with embeds_many warns", async () => {
     const warnings: string[] = [];
     const listener = (warning: Error) => warnings.push(warning.message);

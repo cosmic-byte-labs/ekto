@@ -283,6 +283,18 @@ describe("new", () => {
     assert.throws(() => User.new({ nope: 1 } as never), /unknown field nope/);
   });
 
+  test("type names the schema of an unknown field, also apart from it", () => {
+    assert.throws(
+      () => User.type("nope" as never),
+      /unknown field nope in schema users/,
+    );
+    const { type } = User;
+    assert.throws(
+      () => type("nope" as never),
+      /unknown field nope in schema users/,
+    );
+  });
+
   test("does not share mutable defaults between records", () => {
     const a = User.new();
     a.tags.push("x");

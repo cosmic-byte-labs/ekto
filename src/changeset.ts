@@ -193,7 +193,7 @@ interface ChangesetFields<D extends object> {
  * that `repo.update` writes a changed embed.
  */
 export interface RepoOptions {
-  /** Write every field on update, even when nothing changed (see `UpdateOptions.force`). */
+  /** Update even without changes, e.g. to bump `updated_at` (see `UpdateOptions.force`). */
   readonly force?: boolean;
 }
 
@@ -308,7 +308,8 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
 
   /**
    * Whether `field` changed (Ecto's `changed?`), optionally to or from a given
-   * value.
+   * value. An embed changed when one of its changesets is not an update
+   * without changes; it takes no `to` or `from`.
    */
   changed<K extends Key<D>>(
     field: K,
@@ -316,6 +317,18 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   ): boolean {
     const type = ensureField(this, field);
     if (!Object.hasOwn(this.changes, field)) return false;
+    if (isEmbedType(type)) {
+      if (Object.keys(options).length > 0)
+        throw new TypeError("invalid options for embed field");
+      const relationChanged = (change: unknown): boolean =>
+        !isChangeset(change) ||
+        change.action !== "update" ||
+        Object.keys(change.changes).length > 0;
+      const change = this.changes[field];
+      return Array.isArray(change)
+        ? change.some(relationChanged)
+        : relationChanged(change);
+    }
     if ("to" in options && !equalValues(type, this.changes[field], options.to))
       return false;
     if ("from" in options && !equalValues(type, this.data[field], options.from))

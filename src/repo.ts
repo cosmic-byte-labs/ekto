@@ -118,6 +118,7 @@ import {
   isSchemaOfTable,
   type Loader,
   load,
+  loadFieldValue,
   type New,
   putMeta,
   type RecordState,
@@ -1174,7 +1175,8 @@ function bind<DB>(
     type: Type<unknown>,
     raw: unknown,
   ): unknown {
-    const result = loadValue(
+    // loadFieldValue: a null t.embedsMany column is an empty list, as in a row.
+    const result = loadFieldValue(
       type,
       raw === null || raw === undefined ? raw : adapter.load(type.type, raw),
     );

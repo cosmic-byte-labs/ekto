@@ -1235,11 +1235,14 @@ function defineSchema(
 
     static type(field: string) {
       const definition = fields[field];
-      if (!definition)
+      if (!definition) {
+        // `this` is undefined when type is called apart from its schema.
+        // biome-ignore lint/complexity/noThisInStatic: the subclass, not Base
+        const self = isSchema(this) ? this : (Base as unknown as AnySchema);
         throw new TypeError(
-          // biome-ignore lint/complexity/noThisInStatic: the subclass, not Base
-          `unknown field ${field} in schema ${schemaName(this as never)}`,
+          `unknown field ${field} in schema ${schemaName(self as never)}`,
         );
+      }
       return definition.type;
     }
 
