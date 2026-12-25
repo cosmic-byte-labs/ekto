@@ -2764,7 +2764,6 @@ export function surfaceChanges(
 ): AnyChangeset {
   const changes: Record<string, unknown> = { ...changeset.changes };
   const errors: ChangesetError[] = [];
-  let valid = changeset.valid;
   const data = changeset.data as Record<string, unknown>;
   for (const field of fields) {
     if (Object.hasOwn(changes, field)) continue;
@@ -2781,13 +2780,13 @@ export function surfaceChanges(
           message: "is invalid",
           meta: { type: expectedType(relation) },
         });
-      else if (result !== IGNORE && !sameAsOriginal(result.value, empty)) {
+      // As Ecto, the validity of a surfaced embed is not the parent's: an
+      // invalid one (e.g. duplicate ids) throws when its record is built.
+      else if (result !== IGNORE && !sameAsOriginal(result.value, empty))
         changes[field] = result.value;
-        valid &&= result.valid;
-      }
     } else if (value !== null && value !== undefined) changes[field] = value;
   }
-  if (errors.length === 0) return update(changeset, { changes, valid });
+  if (errors.length === 0) return update(changeset, { changes });
   return update(changeset, {
     changes,
     errors: [...errors, ...changeset.errors],
@@ -2894,7 +2893,7 @@ async function toRecord(
   runPrepare: (changeset: AnyChangeset) => Promise<AnyChangeset>,
 ): Promise<object | null> {
   if (!changeset.valid)
-    throw new Error(
+    throw new TypeError(
       `changeset for embedded ${schemaName(related)} is invalid, ` +
         "but the parent changeset was not marked as invalid",
     );

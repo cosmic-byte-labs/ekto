@@ -330,6 +330,24 @@ for (const backend of backends)
       );
     });
 
+    test("duplicate pk in the data on insert", async () => {
+      // Not in Ecto's tests. The embeds of the data are surfaced without
+      // their validity (Relation.surface_changes), so the invalid one raises
+      // when its record is built (Ecto.Embedded.to_struct).
+      const embeds = [
+        MyEmbed.new({ x: "xyz", id: UUID }),
+        MyEmbed.new({ x: "abc", id: UUID }),
+      ];
+      await assert.rejects(
+        TestRepo.insert(MySchema.new({ embeds })),
+        (error) =>
+          error instanceof TypeError &&
+          /changeset for embedded EmbeddedSchema is invalid, but the parent changeset was not marked as invalid/.test(
+            error.message,
+          ),
+      );
+    });
+
     test("raise when trying to autogenerate embed primary keys with type id", () => {
       // Ecto raises on insert; ekto, when the schema is defined.
       assert.throws(
