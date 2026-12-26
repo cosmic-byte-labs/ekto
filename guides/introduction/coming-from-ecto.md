@@ -39,6 +39,8 @@ map directly (`Repo.insert` is `repo.insert`, `{:ok, user}` is `{ ok: true, valu
 - A `t.embedsMany` is stored as one JSON list in a `map` column, also on PostgreSQL
   (`add("items", "map", { default: [] })`, as Ecto's docs recommend), not as
   `{:array, :map}` (`jsonb[]`).
+- An embed takes an embedded schema only: a schema with a table cannot be embedded, where Ecto
+  takes any schema.
 - Embeds have no `defaults_to_struct`, and the fields of an embedded schema have no `:source`
   either.
 - The sandbox is tied to a test or an async context instead of a process.

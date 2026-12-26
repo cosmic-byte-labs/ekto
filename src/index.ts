@@ -66,6 +66,7 @@ export {
   type CastEmbedOptions,
   type CastOptions,
   type ChangeInput,
+  type ChangeInputs,
   type Changes,
   Changeset,
   type ChangesetError,

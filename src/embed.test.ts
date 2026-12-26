@@ -8,6 +8,7 @@
 // and `applyChanges`. Ecto's Post is a table schema; embeds here take only
 // embedded schemas, so Post is one, with a UUID primary key.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import {
   type AnyChangeset,
@@ -853,6 +854,58 @@ describe("castEmbed: embedsMany", () => {
 // ---------------------------------------------------------------------------
 
 describe("embeds: others", () => {
+  test("validateLength does not count the records an embed drops", () => {
+    // Ecto's list_length, through Relation.filter_empty.
+    const [a, b] = [randomUUID(), randomUUID()];
+    const author = newAuthor({
+      posts: [post({ id: a, title: "aaa" }), post({ id: b, title: "bbb" })],
+    });
+    const one = cast(author, { posts: [{ id: a, title: "aaa2" }] }, [])
+      .castEmbed("posts")
+      .validateLength("posts", { max: 1 });
+    assert.deepEqual(one.errors, []);
+    const none = change(author)
+      .putEmbed("posts", [])
+      .validateLength("posts", { min: 1 });
+    assert.deepEqual(
+      none.errors.map(({ message }) => message),
+      ["should have at least %{count} item(s)"],
+    );
+  });
+
+  test("putEmbed takes records, changesets and plain objects only", () => {
+    // Ecto raises for a struct of another kind (assert_changeset_struct!).
+    const date = new Date() as never;
+    assert.throws(
+      () => change(newAuthor()).putEmbed("profile", date),
+      (error) =>
+        error instanceof TypeError &&
+        /expected changeset data to be a record of/.test(error.message),
+    );
+    assert.throws(
+      () => change(newAuthor()).putEmbed("posts", [date]),
+      /expected changeset data to be a record of/,
+    );
+  });
+
+  test("change, updateChange and validateChange with an embed", () => {
+    // change takes what putEmbed takes; the change is a changeset.
+    const cs = change(newAuthor(), { profile: { name: "michal" } });
+    assert.equal(cs.changes.profile?.changes.name, "michal");
+    assert.deepEqual(
+      cs
+        .validateChange("profile", (field, value) =>
+          value.changes.name === "michal" ? [[field, "is taken"]] : [],
+        )
+        .errors.map(({ message }) => message),
+      ["is taken"],
+    );
+    const updated = cs.updateChange("profile", (value) =>
+      change(value?.data ?? Profile.new(), { name: "jose" }),
+    );
+    assert.equal(updated.changes.profile?.changes.name, "jose");
+  });
+
   test("changed with an embed", () => {
     // Ecto's changed?/3: relation_changed?, and no options for a relation.
     const base = change(newAuthor());

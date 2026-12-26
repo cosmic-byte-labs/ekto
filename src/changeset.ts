@@ -377,7 +377,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
    * Puts the given changes without casting or validating them: `change` with
    * this changeset as its data (Ecto's `change/2` given a changeset).
    */
-  change(changes: Partial<D> = {}): Changeset<D> {
+  change(changes: ChangeInputs<D> = {}): Changeset<D> {
     return change(this, changes);
   }
 
@@ -409,7 +409,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
   /** Replaces the change for `field` with `fn(change)`, if there is one (Ecto's `update_change`). */
   updateChange<K extends Key<D>>(
     field: K,
-    fn: (value: D[K]) => D[K],
+    fn: (value: ChangeValue<D[K]>) => ChangeInput<D[K]>,
   ): Changeset<D> {
     return updateChangeImpl(this, field, fn as never);
   }
@@ -575,7 +575,7 @@ export class Changeset<D extends object> implements ChangesetFields<D> {
     field: K,
     validator: (
       field: K,
-      value: NonNullable<D[K]>,
+      value: NonNullable<ChangeValue<D[K]>>,
     ) => readonly ValidatorError[],
   ): Changeset<D> {
     return validateChangeImpl(this, field, null, validator as never);
@@ -1052,7 +1052,7 @@ function filterEmpty(
  */
 export function change<D extends object>(
   data: D | Changeset<D>,
-  changes: Partial<D> = {},
+  changes: ChangeInputs<D> = {},
 ): Changeset<D> {
   let changeset: AnyChangeset = isChangeset(data)
     ? data
@@ -1135,7 +1135,9 @@ export interface CastEmbedOptions<E extends object = any> {
    * Makes the changeset of a record from its params; by default the
    * embedded schema's `static changeset(record, params)`. The record is the
    * one in the data, or a new one. For a `t.embedsMany`, a function of three
-   * parameters also gets the record's position in the params.
+   * parameters also gets the record's position in the params. Its `length`
+   * decides, as the arity does in Ecto: a third parameter with a default
+   * value, or a rest parameter, does not count.
    */
   readonly with?: EmbedWith<E>;
   /** Adds an error when the embed is empty: `null`, or no records. */
@@ -1163,6 +1165,9 @@ export interface CastEmbedOptions<E extends object = any> {
 export type ChangeInput<V> = [EmbedRecord<V>] extends [never]
   ? V
   : EmbedInput<V>;
+
+/** What `change` takes: the fields of `D`, and what `putEmbed` takes for its embeds. */
+export type ChangeInputs<D> = { readonly [K in keyof D]?: ChangeInput<D[K]> };
 
 /** What `putEmbed` takes for an embed field of type `V`. */
 export type EmbedInput<V> =
@@ -1543,6 +1548,12 @@ function doChange(
     const changeset = assertRelated(relation, toChangeset(value as object));
     return checkAction(putNewAction(changeset, "update"), allowed);
   }
+  // As Ecto with a struct of another kind: only a plain object gives fields.
+  if (!isPlainObject(value))
+    throw new TypeError(
+      `expected changeset data to be a record of ${schemaName(relation.related)}, ` +
+        `got: ${inspect(value)}`,
+    );
   // The fields of a record: a change of the current one, or of a new one.
   const changeset = change(current ?? relation.related.new(), value as object);
   return doChange(
@@ -2365,7 +2376,16 @@ function validateLengthImpl(
     field,
     { field, validation: "length", options },
     (_, value) => {
-      const [type, length] = measure(value, options.count);
+      // Ecto's list_length: the records an embed's changes drop do not count.
+      const measured =
+        Array.isArray(value) && isEmbedType(changeset.types[field] as never)
+          ? value.filter(
+              (item) =>
+                !isChangeset(item) ||
+                (item.action !== "replace" && item.action !== "delete"),
+            )
+          : value;
+      const [type, length] = measure(measured, options.count);
       const checks = [
         ["is", options.is, (n: number) => length === n],
         ["min", options.min, (n: number) => length >= n],
